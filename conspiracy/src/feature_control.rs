@@ -6,15 +6,15 @@
 //! benefits:
 //!
 //! - Strong static typing of features and all associated benefits. The compiler checks for errors,
-//!    your IDE can give type + doc annotations, etc.
+//!   your IDE can give type + doc annotations, etc.
 //! - Feature control ergonomics with static functions (more on this below).
 //! - Reuses the config features offered by this crate enabling you to define performant, safe,
-//!     dynamic determination of state at runtime without having to introduce a second set of
-//!     semantics for these portions. The full feature set of the [`config`][crate::config] module
-//!     is available including the ability to mix and match / customize implementations.
+//!   dynamic determination of state at runtime without having to introduce a second set of
+//!   semantics for these portions. The full feature set of the [`config`][crate::config] module
+//!   is available including the ability to mix and match / customize implementations.
 //! - Abstracts out the implementation of the global tracker state and asserting the tracker state
-//!     generically. This means the same interface can be backed by hard-coded values, dynamic
-//!     configuration, or any other custom implementation.
+//!   generically. This means the same interface can be backed by hard-coded values, dynamic
+//!   configuration, or any other custom implementation.
 //!
 //! # Defaults and Unit Testing
 //!

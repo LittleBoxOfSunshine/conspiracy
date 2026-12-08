@@ -5,7 +5,7 @@ use conspiracy::config::{
     RestartRequired, SharedConfigFetcher,
 };
 use conspiracy_macros::{full_serde, full_serde_as};
-use serde_with::{serde_as, DurationMilliSeconds, DurationSeconds};
+use serde_with::{DurationMilliSeconds, DurationSeconds};
 
 mod wrapper {
     use conspiracy_macros::config_struct;
