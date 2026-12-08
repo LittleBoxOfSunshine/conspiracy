@@ -1,8 +1,8 @@
 use std::{sync::Arc, time::Duration};
 
 use conspiracy::config::{
-    as_shared_fetcher, config_struct, shared_fetcher_from_fn, shared_fetcher_from_static, AsField,
-    RestartRequired, SharedConfigFetcher,
+    as_shared_fetcher, config_enum, config_struct, shared_fetcher_from_fn,
+    shared_fetcher_from_static, AsField, RestartRequired, SharedConfigFetcher,
 };
 use conspiracy_macros::{full_serde, full_serde_as};
 use serde_with::{DurationMilliSeconds, DurationSeconds};
@@ -89,6 +89,107 @@ fn with_attributes_base() -> WithAttributesTest {
 #[test]
 fn compact_attribute_passthrough() {
     wrapper::Bar::default().compact().arcify();
+}
+
+config_struct! {
+    struct Server {
+        #[conspiracy(restart)]
+        mode: #[derive(Default)] enum Mode {
+            #[default]
+            Offline,
+            Online(enum Transport {
+                Tcp(u16, struct Policy {
+                    limits: struct Limits {
+                        #[conspiracy(restart)]
+                        maximum: usize,
+                    },
+                }),
+            }),
+        },
+        revision: u32,
+    }
+}
+
+#[test]
+fn nested_enum_is_a_restart_and_sharing_boundary() {
+    let policy = CompactPolicy {
+        limits: CompactLimits { maximum: 3 },
+    }
+    .arcify();
+    let shared: Arc<Limits> = policy.share();
+    assert!(Arc::ptr_eq(&shared, &policy.limits));
+    let mut changed = policy.compact();
+    changed.limits.maximum += 1;
+    let changed = changed.arcify();
+    assert!(policy.restart_required(&changed));
+
+    let server = Server {
+        mode: Mode::Online(Transport::Tcp(80, (*policy).clone())),
+        revision: 1,
+    };
+    assert!(server == *server.compact().arcify());
+    let mut compact = server.compact();
+    compact.revision += 1;
+    assert!(!server.restart_required(&compact.arcify()));
+    compact = server.compact();
+    compact.mode = Mode::Online(Transport::Tcp(80, (*changed).clone()));
+    assert!(server.restart_required(&compact.arcify()));
+    compact = server.compact();
+    compact.mode = Mode::default();
+    assert!(server.restart_required(&compact.arcify()));
+}
+
+config_struct! {
+    struct Unmarked {
+        mode: enum Selection {
+            Local { policy: struct LocalPolicy { #[conspiracy(restart)] path: String } },
+            Disabled,
+        },
+    }
+}
+
+#[test]
+fn payload_restart_does_not_propagate_through_unmarked_enum() {
+    let before = LocalPolicy { path: "old".into() };
+    let after = LocalPolicy { path: "new".into() };
+    assert!(before.restart_required(&after));
+    let before = Unmarked {
+        mode: Selection::Local { policy: before },
+    };
+    let after = Unmarked {
+        mode: Selection::Local { policy: after },
+    };
+    assert!(!before.restart_required(&after));
+    assert!(!before.restart_required(&Unmarked {
+        mode: Selection::Disabled
+    }));
+}
+
+config_enum! {
+    #[full_serde]
+    enum Endpoint {
+        #[serde(rename = "local")]
+        Local { path: String, kind: #[full_serde] enum Kind { File, Directory } },
+        Remote(String, u16),
+    }
+}
+
+#[test]
+fn standalone_enum_preserves_variant_shapes_and_attributes() {
+    let endpoint: Endpoint =
+        serde_json::from_str(r#"{"local":{"path":"logs","kind":"Directory"}}"#).unwrap();
+    assert!(
+        endpoint
+            == Endpoint::Local {
+                path: "logs".into(),
+                kind: Kind::Directory
+            }
+    );
+    let remote = Endpoint::Remote("localhost".into(), 80);
+    assert_eq!(
+        serde_json::to_string(&remote).unwrap(),
+        r#"{"Remote":["localhost",80]}"#
+    );
 }
 
 #[test]

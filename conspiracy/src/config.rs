@@ -124,7 +124,29 @@
 
 use std::{marker::PhantomData, sync::Arc};
 
-/// Define a configuration as a set of nested structs. This reduces boilerplate and makes it easier
+/// Define a configuration enum. Tuple and named variant fields can declare inline structs
+/// or enums, using the same syntax as [`config_struct`].
+///
+/// ```
+/// use conspiracy::config::config_enum;
+///
+/// config_enum! {
+///     pub enum Backend {
+///         Memory,
+///         Disk(pub struct DiskConfig {
+///             pub policy: pub enum SyncPolicy { Buffered, Immediate },
+///         }),
+///     }
+/// }
+/// let backend = Backend::Disk(DiskConfig { policy: SyncPolicy::Buffered });
+/// ```
+///
+/// Enums and their payloads are stored by value. A containing struct's `compact()` clones
+/// the enum as a whole; mark the enum field `#[conspiracy(restart)]` to compare it as a whole.
+/// There is no unconditional [`AsField`] path through a variant. Each inline struct payload
+/// starts its own config hierarchy, with its own `compact()`, [`AsField`] and [`RestartRequired`].
+pub use conspiracy_macros::config_enum;
+/// Define a configuration as a set of nested structs and enums (see [`config_enum`]). This reduces boilerplate and makes it easier
 /// to maintain the struct definition of a config that you track against a file. Additionally, the
 /// structs will have the necessary code generated to support integration with [`conspiracy::config`][crate::config]
 /// types.
