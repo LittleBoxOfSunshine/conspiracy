@@ -179,7 +179,7 @@ fn generate_config_structs(input: NestableStruct, lineage: &mut Vec<(Ident, Type
                     input.ty.clone(),
                 ));
                 output.extend(impl_as_field_for_lineage(lineage, nested));
-                output.extend(generate_config_structs((*nested).clone(), lineage));
+                output.extend(generate_config_structs(nested.as_ref().clone(), lineage));
                 lineage.pop();
                 field
             }
@@ -269,7 +269,7 @@ struct NestableStruct {
 
 #[derive(Clone)]
 enum NestableField {
-    NestedStruct((Field, NestableStruct)),
+    NestedStruct((Field, Box<NestableStruct>)),
     Field(Field),
 }
 
@@ -318,7 +318,7 @@ impl Parse for NestableField {
 
         Ok(match nested_struct {
             None => NestableField::Field(field),
-            Some(nested_struct) => NestableField::NestedStruct((field, nested_struct)),
+            Some(nested_struct) => NestableField::NestedStruct((field, Box::new(nested_struct))),
         })
     }
 }
