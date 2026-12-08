@@ -2,7 +2,7 @@
 name = "conspiracy"
 description = "Safe, efficient configuration abstractions"
 version = "0.2.0"
-edition = "2021"
+edition = "2024"
 authors = ["Chris Henk <Chris.Henk@unobtainium.software>"]
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/LittleBoxOfSunshine/conspiracy"

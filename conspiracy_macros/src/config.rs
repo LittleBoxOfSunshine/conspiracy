@@ -2,17 +2,16 @@ use proc_macro::TokenStream as LegacyTokenStream;
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
 use syn::{
-    braced,
-    parse::{discouraged::Speculative, Parse, ParseStream},
+    Attribute, Field, Ident, Token, Type, Visibility, braced,
+    parse::{Parse, ParseStream, discouraged::Speculative},
     parse_macro_input, parse_quote,
     punctuated::Punctuated,
     token,
     token::{Colon, Pub},
-    Attribute, Field, FieldMutability, Ident, Token, Type, Visibility,
 };
 
 use crate::common::{
-    extract_conspiracy_attributes, restart_required_single_field_comparison, ConspiracyAttribute,
+    ConspiracyAttribute, extract_conspiracy_attributes, restart_required_single_field_comparison,
 };
 
 fn restart_required(input: &mut NestableStruct) -> TokenStream {
@@ -124,10 +123,11 @@ fn generate_compact_struct(input: &NestableStruct) -> TokenStream {
             Field {
                 attrs: vec![],
                 vis: Visibility::Public(Pub::default()),
-                mutability: FieldMutability::None,
+                modifiers: Default::default(),
                 ident: field.ident.clone(),
                 colon_token: Some(Colon::default()),
                 ty: field.ty,
+                default: None,
             }
         })
         .collect::<Vec<Field>>()
@@ -310,10 +310,11 @@ impl Parse for NestableField {
         let field = Field {
             attrs,
             vis,
-            mutability: FieldMutability::None,
+            modifiers: Default::default(),
             ident: Some(ident),
             colon_token: Some(colon_token),
             ty,
+            default: None,
         };
 
         Ok(match nested_struct {
