@@ -12,7 +12,5 @@ permissions:
 jobs:
   build:
     uses: LittleBoxOfSunshine/.github/.github/workflows/rust.yml@main
-    with:
-      nightly-format: true
     secrets:
       CODECOV_TOKEN: ${{ secrets.CODECOV_TOKEN }}
