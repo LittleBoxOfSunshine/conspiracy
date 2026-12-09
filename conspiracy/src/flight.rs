@@ -114,3 +114,126 @@ impl<E: Evaluator> Flattener<E> {
         Ok(())
     }
 }
+
+#[cfg(all(test, feature = "cfg_flights"))]
+mod tests {
+    use std::{collections::HashMap, fmt::Debug};
+
+    use super::{FlattenError, Flattenable, Flattener};
+    use crate::flight::cargo_like::CargoLikeEvaluator;
+
+    fn assert_selection<V>(mut input: V, expected: V)
+    where
+        V: Flattenable<Key = String> + PartialEq + Debug,
+    {
+        let environment = HashMap::from([("enabled".into(), String::new())]);
+        Flattener::new(CargoLikeEvaluator::default())
+            .flatten(&environment, &mut input)
+            .unwrap();
+        assert_eq!(input, expected);
+    }
+
+    fn assert_ambiguous<V>(mut input: V)
+    where
+        V: Flattenable<Key = String> + PartialEq + Debug + Clone,
+    {
+        let original = input.clone();
+        let environment = HashMap::from([("enabled".into(), String::new())]);
+        assert!(matches!(
+            Flattener::new(CargoLikeEvaluator::default()).flatten(&environment, &mut input),
+            Err(FlattenError::MultipleMatches)
+        ));
+        assert_eq!(input, original, "siblings must be checked before mutation");
+    }
+
+    #[cfg(feature = "serde_json")]
+    #[test]
+    fn json_selects_independently_per_mapping_and_promotes_multiple_keys() {
+        assert_selection(
+            serde_json::json!({
+                "first": {
+                    "value": 0,
+                    "cfg(enabled)": {
+                        "value": 1,
+                        "extra": 2,
+                        "cfg(enabled)": {"nested": 3}
+                    },
+                    "cfg(missing)": {"value": 9}
+                },
+                "second": {"cfg(enabled)": {"value": 4}},
+                "third": {"value": 5, "cfg(missing)": {"value": 9}}
+            }),
+            serde_json::json!({
+                "first": {"value": 1, "extra": 2, "nested": 3},
+                "second": {"value": 4},
+                "third": {"value": 5}
+            }),
+        );
+    }
+
+    #[cfg(feature = "serde_json")]
+    #[test]
+    fn json_rejects_matching_siblings_even_without_key_collisions() {
+        assert_ambiguous(serde_json::json!({
+            "cfg(enabled)": {"first": 1},
+            "cfg(all())": {"second": 2},
+            "cfg(missing)": {"unused": 3}
+        }));
+    }
+
+    #[cfg(feature = "toml")]
+    #[test]
+    fn toml_selects_independently_per_mapping_and_promotes_multiple_keys() {
+        let input: toml::Value = toml::from_str(
+            r#"
+[first]
+value = 0
+[first.'cfg(enabled)']
+value = 1
+extra = 2
+[first.'cfg(enabled)'.'cfg(enabled)']
+nested = 3
+[first.'cfg(missing)']
+value = 9
+[second.'cfg(enabled)']
+value = 4
+[third]
+value = 5
+[third.'cfg(missing)']
+value = 9
+"#,
+        )
+        .unwrap();
+        let expected = toml::from_str(
+            r#"
+[first]
+value = 1
+extra = 2
+nested = 3
+[second]
+value = 4
+[third]
+value = 5
+"#,
+        )
+        .unwrap();
+        assert_selection(input, expected);
+    }
+
+    #[cfg(feature = "toml")]
+    #[test]
+    fn toml_rejects_matching_siblings_even_without_key_collisions() {
+        let input: toml::Value = toml::from_str(
+            r#"
+['cfg(enabled)']
+first = 1
+['cfg(all())']
+second = 2
+['cfg(missing)']
+unused = 3
+"#,
+        )
+        .unwrap();
+        assert_ambiguous(input);
+    }
+}
