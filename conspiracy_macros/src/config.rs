@@ -151,7 +151,7 @@ fn generate_compact_struct(input: &NestableStruct) -> TokenStream {
 
     output.extend(quote! {
         impl #compact_ty {
-            // This isn't inlined because it's only intended to be used under test
+            /// Consume this compact config to build a shared snapshot.
             pub fn arcify(self) -> std::sync::Arc<#ty> {
                 std::sync::Arc::new(#ty {
                     #(#arcified_fields),*
@@ -216,7 +216,15 @@ fn generate_config_structs(input: NestableStruct, lineage: &mut Vec<(Ident, Type
 
     output.extend(quote! {
         impl #ty {
-            // This isn't inlined because it's only intended to be used under test
+            /// Return a new snapshot with the edits applied, leaving this snapshot unchanged.
+            #[must_use]
+            pub fn edited(&self, edit: impl ::core::ops::FnOnce(&mut #compact_ty)) -> ::std::sync::Arc<Self> {
+                let mut config = self.compact();
+                edit(&mut config);
+                config.arcify()
+            }
+
+            /// Create an owned compact config for editing in stages.
             pub fn compact(&self) -> #compact_ty {
                 #compact_ty {
                     #(#compacted_fields),*

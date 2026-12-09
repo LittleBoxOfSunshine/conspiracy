@@ -307,13 +307,10 @@ pub use conspiracy_macros::config_enum;
 /// to return a snapshot (another [`Arc`]) which means a sub-config portion of a snapshot can
 /// outlive the parent.
 ///
-/// The downside to this approach is that the data can't easily be mutated, which is cumbersome in
-/// test code. To alleviate this, a compact type `CompactFoo` is generated for every config struct
-/// `Foo`. This type is identical except there is no internal [`Arc`] usage. You can convert between
-/// compacted and "arcified" representations with:
-///
-/// - `.compact()` for `Foo -> CompactFoo`
-/// - `.arcify()` for `CompactFoo -> Foo`
+/// **Prefer `baseline.edited(|cfg| { ... })` when you have a baseline.** It changes only
+/// the fields your test cares about. The closure edits an owned compact representation, and `edited`
+/// returns a new [`Arc`] snapshot without modifying the original. Inline struct fields can be edited directly. Enum fields
+/// keep their original payload types, so nested structs inside a payload can still contain `Arc`s.
 ///
 /// ## With Production Baseline
 ///
@@ -351,9 +348,9 @@ pub use conspiracy_macros::config_enum;
 ///     serde_json::from_str(PROD_CONFIG).expect("Bundled config file")
 /// }
 ///
-/// let mut test_config = prod_config_baseline().compact();
-/// test_config.use_feature_version = FeatureVersion::V2;
-/// let test_config = test_config.arcify();
+/// let test_config = prod_config_baseline().edited(|cfg| {
+///     cfg.use_feature_version = FeatureVersion::V2;
+/// });
 /// ```
 ///
 /// This pattern can be combined with a pre-parsed const or `lazy_static!` to reduce boilerplate.
@@ -381,10 +378,40 @@ pub use conspiracy_macros::config_enum;
 ///     }
 /// );
 ///
-/// let mut test_config = AppConfig::default().compact();
-/// test_config.module.do_things = true;
-/// let test_config = test_config.arcify();
+/// let test_config = AppConfig::default().edited(|cfg| cfg.module.do_things = true);
 /// ```
+///
+/// ## Constructing a fixture from scratch
+///
+/// If there is no baseline and no sensible [`Default`] (for example, a worker must name
+/// its queue), supply every field in a compact struct literal. Call `.arcify()` once at
+/// the root to build the shared snapshot:
+///
+/// ```rust
+/// use conspiracy::config::config_struct;
+/// use std::sync::Arc;
+///
+/// config_struct! {
+///     pub struct WorkerConfig {
+///         pub queue: pub struct QueueConfig {
+///             pub name: String,
+///             pub concurrency: u16,
+///         },
+///     }
+/// }
+///
+/// let worker: Arc<WorkerConfig> = CompactWorkerConfig {
+///     queue: CompactQueueConfig { name: "test-jobs".into(), concurrency: 2 },
+/// }.arcify();
+///
+/// // Now that a baseline exists, edit it rather than repeating the literal.
+/// let serial = worker.edited(|cfg| cfg.queue.concurrency = 1);
+/// assert_eq!(serial.queue.concurrency, 1);
+/// assert_eq!(worker.queue.concurrency, 2);
+/// ```
+///
+/// If a fixture needs to stay editable across setup stages, `.compact()` gives you an
+/// owned compact value; call `.arcify()` when it is ready to share.
 ///
 /// # Automatically Derived Traits
 ///

@@ -118,9 +118,9 @@ fn nested_enum_is_a_restart_and_sharing_boundary() {
     .arcify();
     let shared: Arc<Limits> = policy.share();
     assert!(Arc::ptr_eq(&shared, &policy.limits));
-    let mut changed = policy.compact();
-    changed.limits.maximum += 1;
-    let changed = changed.arcify();
+    let changed = policy.edited(|cfg| cfg.limits.maximum += 1);
+    assert_eq!(shared.maximum, 3);
+    assert_eq!(changed.limits.maximum, 4);
     assert!(policy.restart_required(&changed));
 
     let server = Server {
@@ -128,15 +128,10 @@ fn nested_enum_is_a_restart_and_sharing_boundary() {
         revision: 1,
     };
     assert!(server == *server.compact().arcify());
-    let mut compact = server.compact();
-    compact.revision += 1;
-    assert!(!server.restart_required(&compact.arcify()));
-    compact = server.compact();
-    compact.mode = Mode::Online(Transport::Tcp(80, (*changed).clone()));
-    assert!(server.restart_required(&compact.arcify()));
-    compact = server.compact();
-    compact.mode = Mode::default();
-    assert!(server.restart_required(&compact.arcify()));
+    assert!(!server.restart_required(&server.edited(|cfg| cfg.revision += 1)));
+    let mode = Mode::Online(Transport::Tcp(80, (*changed).clone()));
+    assert!(server.restart_required(&server.edited(|cfg| cfg.mode = mode)));
+    assert!(server.restart_required(&server.edited(|cfg| cfg.mode = Mode::default())));
 }
 
 config_struct! {
