@@ -1,5 +1,8 @@
 use std::{error::Error, sync::Arc, time::Duration};
 
+#[cfg(test)]
+mod tests;
+
 use arc_swap::ArcSwap;
 use conspiracy_theories::config::{ConfigFetcher, RestartRequired};
 

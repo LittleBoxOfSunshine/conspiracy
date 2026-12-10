@@ -36,3 +36,73 @@ impl Flattenable for Value {
         }
     }
 }
+
+#[cfg(all(test, feature = "cfg_flights"))]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+    use crate::flight::{Flattener, cargo_like::CargoLikeEvaluator};
+
+    #[test]
+    fn flattens_nested_conditions_and_preserves_ordinary_values() {
+        let mut config: Value = ::toml::from_str(
+            r#"
+                port = 80
+                array = [1, 2, 3]
+                scalar = false
+                [nested]
+                keep = "value"
+                [nested."cfg(enabled)"]
+                selected = true
+                [nested."cfg(missing)"]
+                discarded = true
+                ["cfg(enabled)"]
+                port = 443
+                ["cfg(enabled)".promoted."cfg(enabled)"]
+                value = true
+                ["cfg(missing)"]
+                port = 0
+                discarded = true
+            "#,
+        )
+        .unwrap();
+
+        Flattener::new(CargoLikeEvaluator::default())
+            .flatten(
+                &HashMap::from([("enabled".into(), String::new())]),
+                &mut config,
+            )
+            .unwrap();
+
+        let expected: Value = ::toml::from_str(
+            r#"
+                port = 443
+                array = [1, 2, 3]
+                scalar = false
+                [nested]
+                keep = "value"
+                selected = true
+                [promoted]
+                value = true
+            "#,
+        )
+        .unwrap();
+        assert_eq!(config, expected);
+    }
+
+    #[test]
+    fn propagates_nested_condition_errors() {
+        let mut config: Value = ::toml::from_str(
+            r#"[nested."cfg(not())"]
+                value = true
+            "#,
+        )
+        .unwrap();
+        assert!(
+            Flattener::new(CargoLikeEvaluator::default())
+                .flatten(&HashMap::new(), &mut config)
+                .is_err()
+        );
+    }
+}

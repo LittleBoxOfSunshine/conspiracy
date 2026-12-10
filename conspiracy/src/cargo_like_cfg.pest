@@ -1,4 +1,4 @@
-cfg_expr = { "cfg(" ~ predicate ~ ")" }
+cfg_expr = { SOI ~ "cfg(" ~ predicate ~ ")" ~ EOI }
 
 predicate = _{ logical | match_value | ident }
 logical   = _{ all | any | not }
