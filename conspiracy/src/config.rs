@@ -289,12 +289,13 @@ pub mod source;
 /// outlive the parent.
 ///
 /// The downside to this approach is that the data can't easily be mutated, which is cumbersome in
-/// test code. To alleviate this, a compact type `CompactFoo` is generated for every config struct
-/// `Foo`. This type is identical except there is no internal [`Arc`] usage. You can convert between
-/// compacted and "arcified" representations with:
+/// test code. Prefer `baseline.edited(|cfg| { ... })` to create a new [`Arc`] snapshot without
+/// changing the baseline. The closure edits an owned compact type `CompactFoo`, generated for every
+/// config struct `Foo`, which has no internal [`Arc`] usage. You can also convert between compacted
+/// and "arcified" representations explicitly with:
 ///
 /// - `.compact()` for `Foo -> CompactFoo`
-/// - `.arcify()` for `CompactFoo -> Foo`
+/// - `.arcify()` for `CompactFoo -> Arc<Foo>`
 ///
 /// ## With Production Baseline
 ///
@@ -332,9 +333,9 @@ pub mod source;
 ///     serde_json::from_str(PROD_CONFIG).expect("Bundled config file")
 /// }
 ///
-/// let mut test_config = prod_config_baseline().compact();
-/// test_config.use_feature_version = FeatureVersion::V2;
-/// let test_config = test_config.arcify();
+/// let test_config = prod_config_baseline().edited(|cfg| {
+///     cfg.use_feature_version = FeatureVersion::V2;
+/// });
 /// ```
 ///
 /// This pattern can be combined with a pre-parsed const or `lazy_static!` to reduce boilerplate.
@@ -362,9 +363,7 @@ pub mod source;
 ///     }
 /// );
 ///
-/// let mut test_config = AppConfig::default().compact();
-/// test_config.module.do_things = true;
-/// let test_config = test_config.arcify();
+/// let test_config = AppConfig::default().edited(|cfg| cfg.module.do_things = true);
 /// ```
 ///
 /// # Automatically Derived Traits
@@ -440,7 +439,7 @@ pub fn shared_fetcher_from_fn<
 /// // Where config is some arbitrary config struct defined by `config_struct!`
 /// // The instance itself is usually created by loading the production config
 /// // or the default value if defined with defaults and then modifying as needed
-/// // in the case of a test using `compact()` and `arcify()`.
+/// // in the case of a test using `edited()`.
 /// let inner = Arc::new(config);
 /// conspiracy::config::shared_fetcher_from_fn(move || inner.clone());
 /// ```

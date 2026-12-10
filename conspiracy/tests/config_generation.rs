@@ -94,23 +94,28 @@ fn compact_attribute_passthrough() {
 #[test]
 fn whole_struct_marked_and_changed_restart() {
     let config = with_attributes_base();
-    let mut other_config = config.clone().compact();
-    other_config
-        .nested_no_attributes
-        .only_struct_level_restart
-        .foo = 50;
-    let other_config = other_config.arcify();
+    let other_config = config.edited(|cfg| {
+        cfg.nested_no_attributes.only_struct_level_restart.foo = 50;
+    });
 
+    assert_eq!(config.nested_no_attributes.only_struct_level_restart.foo, 0);
+    assert_eq!(
+        other_config
+            .nested_no_attributes
+            .only_struct_level_restart
+            .foo,
+        50
+    );
     assert!(config.restart_required(&other_config));
 }
 
 #[test]
 fn nested_config_field_changed_restart() {
     let config = with_attributes_base();
-    let mut other_config = config.clone().compact();
-    other_config.nested_no_attributes.bar = 50;
-    let other_config = other_config.arcify();
+    let other_config = config.edited(|cfg| cfg.nested_no_attributes.bar = 50);
 
+    assert_eq!(config.nested_no_attributes.bar, 0);
+    assert_eq!(other_config.nested_no_attributes.bar, 50);
     assert!(config.restart_required(&other_config));
 }
 
@@ -175,9 +180,7 @@ fn uses_b(b_fetcher: SharedConfigFetcher<ConfigB>) {
 }
 
 fn uses_c(c_fetcher: SharedConfigFetcher<ConfigC>) {
-    let mut c_compact = c_fetcher.latest_snapshot().compact();
-    c_compact.foo += 1;
-    let mock_config = c_compact.arcify();
+    let mock_config = c_fetcher.latest_snapshot().edited(|cfg| cfg.foo += 1);
     let mock_c_fetcher = shared_fetcher_from_static(mock_config);
 
     let _ = format!("{}", mock_c_fetcher.latest_snapshot().foo);

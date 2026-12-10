@@ -36,15 +36,18 @@ impl ConfigFetcher<Foo> for GatedFetcher {
 }
 
 fn make_fetcher() -> GatedFetcher {
+    let config1 = Arc::new(Foo {
+        val: 0,
+        bar: Arc::new(Bar { val: 0 }),
+    });
+    let config2 = config1.edited(|cfg| {
+        cfg.val = 1;
+        cfg.bar.val = 1;
+    });
+
     GatedFetcher {
-        config1: Arc::new(Foo {
-            val: 0,
-            bar: Arc::new(Bar { val: 0 }),
-        }),
-        config2: Arc::new(Foo {
-            val: 1,
-            bar: Arc::new(Bar { val: 1 }),
-        }),
+        config1,
+        config2,
         counter: Arc::new(AtomicU32::new(0)),
         cut_over: 2,
     }

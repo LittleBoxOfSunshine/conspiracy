@@ -215,6 +215,14 @@ fn generate_config_structs(input: NestableStruct, lineage: &mut Vec<(Ident, Type
 
     output.extend(quote! {
         impl #ty {
+            /// Return a new snapshot with the edits applied, leaving this snapshot unchanged.
+            #[must_use]
+            pub fn edited(&self, edit: impl ::core::ops::FnOnce(&mut #compact_ty)) -> ::std::sync::Arc<Self> {
+                let mut config = self.compact();
+                edit(&mut config);
+                config.arcify()
+            }
+
             // This isn't inlined because it's only intended to be used under test
             pub fn compact(&self) -> #compact_ty {
                 #compact_ty {
