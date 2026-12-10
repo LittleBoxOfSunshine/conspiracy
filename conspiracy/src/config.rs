@@ -127,7 +127,29 @@ use std::{marker::PhantomData, sync::Arc};
 pub mod fetcher;
 pub mod source;
 
-/// Define a configuration as a set of nested structs. This reduces boilerplate and makes it easier
+/// Define a configuration enum. Tuple and named variant fields can declare inline structs
+/// or enums, using the same syntax as [`config_struct`].
+///
+/// ```
+/// use conspiracy::config::config_enum;
+///
+/// config_enum! {
+///     pub enum Backend {
+///         Memory,
+///         Disk(pub struct DiskConfig {
+///             pub policy: pub enum SyncPolicy { Buffered, Immediate },
+///         }),
+///     }
+/// }
+/// let backend = Backend::Disk(DiskConfig { policy: SyncPolicy::Buffered });
+/// ```
+///
+/// Enums and their payloads are stored by value. A containing struct's `compact()` clones
+/// the enum as a whole; mark the enum field `#[conspiracy(restart)]` to compare it as a whole.
+/// There is no unconditional [`AsField`] path through a variant. Each inline struct payload
+/// starts its own config hierarchy, with its own `compact()`, [`AsField`] and [`RestartRequired`].
+pub use conspiracy_macros::config_enum;
+/// Define a configuration as a set of nested structs and enums (see [`config_enum`]). This reduces boilerplate and makes it easier
 /// to maintain the struct definition of a config that you track against a file. Additionally, the
 /// structs will have the necessary code generated to support integration with [`conspiracy::config`][crate::config]
 /// types.
@@ -288,14 +310,10 @@ pub mod source;
 /// to return a snapshot (another [`Arc`]) which means a sub-config portion of a snapshot can
 /// outlive the parent.
 ///
-/// The downside to this approach is that the data can't easily be mutated, which is cumbersome in
-/// test code. Prefer `baseline.edited(|cfg| { ... })` to create a new [`Arc`] snapshot without
-/// changing the baseline. The closure edits an owned compact type `CompactFoo`, generated for every
-/// config struct `Foo`, which has no internal [`Arc`] usage. You can also convert between compacted
-/// and "arcified" representations explicitly with:
-///
-/// - `.compact()` for `Foo -> CompactFoo`
-/// - `.arcify()` for `CompactFoo -> Arc<Foo>`
+/// **Prefer `baseline.edited(|cfg| { ... })` when you have a baseline.** It changes only
+/// the fields your test cares about. The closure edits an owned compact representation, and `edited`
+/// returns a new [`Arc`] snapshot without modifying the original. Inline struct fields can be edited directly. Enum fields
+/// keep their original payload types, so nested structs inside a payload can still contain `Arc`s.
 ///
 /// ## With Production Baseline
 ///
@@ -365,6 +383,38 @@ pub mod source;
 ///
 /// let test_config = AppConfig::default().edited(|cfg| cfg.module.do_things = true);
 /// ```
+///
+/// ## Constructing a fixture from scratch
+///
+/// If there is no baseline and no sensible [`Default`] (for example, a worker must name
+/// its queue), supply every field in a compact struct literal. Call `.arcify()` once at
+/// the root to build the shared snapshot:
+///
+/// ```rust
+/// use conspiracy::config::config_struct;
+/// use std::sync::Arc;
+///
+/// config_struct! {
+///     pub struct WorkerConfig {
+///         pub queue: pub struct QueueConfig {
+///             pub name: String,
+///             pub concurrency: u16,
+///         },
+///     }
+/// }
+///
+/// let worker: Arc<WorkerConfig> = CompactWorkerConfig {
+///     queue: CompactQueueConfig { name: "test-jobs".into(), concurrency: 2 },
+/// }.arcify();
+///
+/// // Now that a baseline exists, edit it rather than repeating the literal.
+/// let serial = worker.edited(|cfg| cfg.queue.concurrency = 1);
+/// assert_eq!(serial.queue.concurrency, 1);
+/// assert_eq!(worker.queue.concurrency, 2);
+/// ```
+///
+/// If a fixture needs to stay editable across setup stages, `.compact()` gives you an
+/// owned compact value; call `.arcify()` when it is ready to share.
 ///
 /// # Automatically Derived Traits
 ///
