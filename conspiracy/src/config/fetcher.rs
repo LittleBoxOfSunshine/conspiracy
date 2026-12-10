@@ -4,7 +4,7 @@ use arc_swap::ArcSwap;
 use conspiracy_theories::config::{ConfigFetcher, RestartRequired};
 
 use crate::{
-    config::source::{SourceEtag, TaggedSource, static_source::StaticCacheSource},
+    config::source::{SourceEtag, TaggedSource, static_source::StaticSource},
     flight::{Evaluator, Flattenable, Flattener, Merge},
 };
 
@@ -129,7 +129,6 @@ impl<T> ConfigFetcher<T> for ConspiracyConfigFetcher<T> {
 
 #[derive(Default)]
 pub struct ConspiracyConfigFetcherBuilder<T: Flattenable + Merge, Env, Eval> {
-    // TODO: Consider avoid Box with generic layer stack
     config_source_layers: Vec<BoxedTaggedSource<T>>,
     environment: Option<(BoxedTaggedSource<Arc<Env>>, Eval)>,
 }
@@ -148,7 +147,7 @@ impl<
     }
 
     pub fn static_environment(mut self, env: Env, evaluator: Eval) -> Self {
-        self.environment = Some((Box::new(StaticCacheSource::new(Arc::new(env))), evaluator));
+        self.environment = Some((Box::new(StaticSource::new(Arc::new(env))), evaluator));
         self
     }
 

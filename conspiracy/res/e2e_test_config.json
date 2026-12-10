@@ -1,0 +1,11 @@
+{
+  "threads": 8,
+  "cfg(env = dev).Database": {
+    "ip": "127.0.0.1",
+    "port": 8080
+  },
+  "Database": {
+    "ip": "1.2.3.4",
+    "port": 8080
+  }
+}

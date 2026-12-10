@@ -8,6 +8,10 @@ pub struct DiskSource {
 }
 
 impl DiskSource {
+    pub fn new<P: Into<PathBuf>>(path: P) -> Self {
+        DiskSource { path: path.into() }
+    }
+
     fn get_etag(&self) -> Option<u128> {
         Some(
             fs::metadata(&self.path)
@@ -29,6 +33,7 @@ impl<T> TaggedSource<T> for DiskSource {
     }
 
     fn fetch(&self) -> FetcherResult<(SourceEtag, T)> {
+        // This is also probably best handled by depending on "try_into"
         todo!()
     }
 }

@@ -1,16 +1,22 @@
 use super::{SourceEtag, TaggedSource};
 
-pub struct StaticCacheSource<T> {
+pub struct StaticSource<T> {
     config: T,
 }
 
-impl<T> StaticCacheSource<T> {
+impl<T> StaticSource<T> {
     pub fn new(config: T) -> Self {
         Self { config }
     }
 }
 
-impl<T: Clone + Send + Sync> TaggedSource<T> for StaticCacheSource<T> {
+impl<T> From<T> for StaticSource<T> {
+    fn from(config: T) -> Self {
+        Self::new(config)
+    }
+}
+
+impl<T: Clone + Send + Sync> TaggedSource<T> for StaticSource<T> {
     fn is_fresh(&self, _etag: SourceEtag) -> bool {
         true
     }

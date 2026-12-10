@@ -1,0 +1,4 @@
+threads = 12
+
+['cfg(env = dev)'.Database]
+port = 8888
