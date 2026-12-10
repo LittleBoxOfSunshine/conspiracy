@@ -7,6 +7,18 @@ Safe, efficient configuration abstractions. Primary crate docs:
 - [`conspiracy`](https://docs.rs/conspiracy)
 - [`conspiracy_theories`](https://docs.rs/conspiracy_theories)
 
+## Repository rulesets
+
+The [ruleset templates](.github/rulesets) match those in
+[`LittleBoxOfSunshine/.github`](https://github.com/LittleBoxOfSunshine/.github/tree/main/.github/rulesets):
+
+- `main-history` prevents deletion and force-pushes on `main`.
+- `main-pull-requests` requires pull requests, squash merges, resolved review
+  threads, code-owner review when applicable, and the `build / build` status check.
+
+These files are not applied automatically. A repository administrator must import
+each JSON file in **Settings > Rules > Rulesets > New ruleset > Import a ruleset**.
+
 ## License
 
 This project is licensed under either of
