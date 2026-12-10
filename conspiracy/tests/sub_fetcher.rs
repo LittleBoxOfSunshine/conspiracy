@@ -1,9 +1,9 @@
 use std::sync::{
-    atomic::{AtomicU32, Ordering},
     Arc,
+    atomic::{AtomicU32, Ordering},
 };
 
-use conspiracy::config::{as_shared_fetcher, into_shared_fetcher, SharedConfigFetcher};
+use conspiracy::config::{SharedConfigFetcher, as_shared_fetcher, into_shared_fetcher};
 use conspiracy_macros::config_struct;
 use conspiracy_theories::config::ConfigFetcher;
 
@@ -36,15 +36,18 @@ impl ConfigFetcher<Foo> for GatedFetcher {
 }
 
 fn make_fetcher() -> GatedFetcher {
+    let config1 = Arc::new(Foo {
+        val: 0,
+        bar: Arc::new(Bar { val: 0 }),
+    });
+    let config2 = config1.edited(|cfg| {
+        cfg.val = 1;
+        cfg.bar.val = 1;
+    });
+
     GatedFetcher {
-        config1: Arc::new(Foo {
-            val: 0,
-            bar: Arc::new(Bar { val: 0 }),
-        }),
-        config2: Arc::new(Foo {
-            val: 1,
-            bar: Arc::new(Bar { val: 1 }),
-        }),
+        config1,
+        config2,
         counter: Arc::new(AtomicU32::new(0)),
         cut_over: 2,
     }
