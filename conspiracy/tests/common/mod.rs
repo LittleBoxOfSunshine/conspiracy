@@ -8,12 +8,14 @@ use std::{
 };
 
 use conspiracy::config::{
-    ConfigFetcher, config_struct, fetcher::ConspiracyConfigFetcher, full_serde,
+    ConfigFetcher, config_struct,
+    fetcher::{ConspiracyConfigFetcher, NonZeroDuration},
+    full_serde,
 };
 use conspiracy_theories::config::source::{FetcherResult, SourceEtag, TaggedSource};
 use serde::{Deserialize, Serialize};
 
-pub const POLL_INTERVAL: Duration = Duration::from_millis(5);
+pub const POLL_INTERVAL: NonZeroDuration = NonZeroDuration::new(Duration::from_millis(5)).unwrap();
 
 config_struct! {
     #[full_serde]
@@ -75,7 +77,7 @@ pub fn wait_for_snapshot(
             Instant::now() < deadline,
             "timed out waiting for config update"
         );
-        thread::sleep(POLL_INTERVAL);
+        thread::sleep(POLL_INTERVAL.get());
     }
 }
 

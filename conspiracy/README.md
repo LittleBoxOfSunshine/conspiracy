@@ -29,11 +29,15 @@ File updates must have distinct modification times;
 atomic replacement is recommended. Implement `TryFrom` for the format value to deserialize
 your config type. The `flight::cargo_like` module documentation contains a complete example.
 
-Reload errors retain the last good snapshot, are logged through `tracing`, and are retried.
+Reload errors retain the last good snapshot, are logged through `tracing`, and leave
+freshness tags unchanged. Each scheduled poll makes at most one refresh attempt;
+an update that remains stale will be considered again on the next poll.
 Restart-required changes can invoke an application-provided callback via
 `build_self_restarting`; without a callback they produce a warning. Dropping the fetcher
 stops polling after in-progress work completes.
-Polling intervals must be greater than zero.
+Both builder methods require `config::fetcher::NonZeroDuration`, constructed with
+`NonZeroDuration::new(duration)`. It returns `None` for zero; validate runtime input
+before passing the interval to the builder.
 
 The default features are `cfg_flights`, `serde_json`, and `toml`; each can be disabled independently.
 
