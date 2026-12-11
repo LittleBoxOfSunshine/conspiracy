@@ -124,6 +124,9 @@
 
 use std::{marker::PhantomData, sync::Arc};
 
+pub mod fetcher;
+pub mod source;
+
 /// Define a configuration enum. Tuple and named variant fields can declare inline structs
 /// or enums, using the same syntax as [`config_struct`].
 ///
@@ -486,7 +489,7 @@ pub fn shared_fetcher_from_fn<
 /// // Where config is some arbitrary config struct defined by `config_struct!`
 /// // The instance itself is usually created by loading the production config
 /// // or the default value if defined with defaults and then modifying as needed
-/// // in the case of a test using `compact()` and `arcify()`.
+/// // in the case of a test using `edited()`.
 /// let inner = Arc::new(config);
 /// conspiracy::config::shared_fetcher_from_fn(move || inner.clone());
 /// ```
