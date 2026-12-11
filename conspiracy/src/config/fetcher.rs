@@ -189,14 +189,15 @@ impl<I: Flattenable + Merge, E: Evaluator<Key = I::Key>> InnerSource<I, E> {
 
 pub struct ConspiracyConfigFetcher<T> {
     current_config: Arc<ArcSwap<T>>,
-    _stop: mpsc::Sender<()>,
+    // Dropping the sender wakes the worker without blocking on in-progress work.
+    _shutdown_tx: mpsc::Sender<()>,
 }
 
 impl<T> ConspiracyConfigFetcher<T> {
-    fn new(initial_config: Arc<ArcSwap<T>>, stop: mpsc::Sender<()>) -> Self {
+    fn new(initial_config: Arc<ArcSwap<T>>, shutdown_tx: mpsc::Sender<()>) -> Self {
         Self {
             current_config: initial_config,
-            _stop: stop,
+            _shutdown_tx: shutdown_tx,
         }
     }
 }
@@ -315,19 +316,17 @@ impl<
             sources,
         };
 
-        let (stop, stopped) = mpsc::channel();
-        std::thread::Builder::new()
-            .name("conspiracy-config".into())
-            .spawn(move || {
-                while let Err(mpsc::RecvTimeoutError::Timeout) =
-                    stopped.recv_timeout(polling_interval.get())
-                {
-                    if let Some((before, after)) = inner.poll() {
-                        handle_restart_requested(before, after);
-                    }
+        let (shutdown_tx, shutdown_rx) = mpsc::channel();
+        std::thread::Builder::new().spawn(move || {
+            while let Err(mpsc::RecvTimeoutError::Timeout) =
+                shutdown_rx.recv_timeout(polling_interval.get())
+            {
+                if let Some((before, after)) = inner.poll() {
+                    handle_restart_requested(before, after);
                 }
-            })?;
+            }
+        })?;
 
-        Ok(ConspiracyConfigFetcher::new(current_config, stop))
+        Ok(ConspiracyConfigFetcher::new(current_config, shutdown_tx))
     }
 }
