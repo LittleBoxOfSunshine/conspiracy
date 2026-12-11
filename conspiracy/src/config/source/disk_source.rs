@@ -14,6 +14,12 @@ use crate::config::fetcher::FetcherResult;
 /// Freshness is determined by the file's modification time. Read and parse errors
 /// are returned by [`TaggedSource::fetch`].
 ///
+/// This is not a transactional filesystem reader. To satisfy the coherent value/token
+/// contract, writers should publish complete files by atomic replacement and ensure
+/// changed contents have distinguishable modification times. In-place concurrent writes
+/// can produce a mixed read, and timestamp reuse can hide changes. The parser must also
+/// return a value isolated from previously published snapshots.
+///
 /// # Example
 ///
 /// ```

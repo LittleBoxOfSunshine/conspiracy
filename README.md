@@ -7,6 +7,13 @@ Safe, efficient configuration abstractions. Primary crate docs:
 - [`conspiracy`](https://docs.rs/conspiracy)
 - [`conspiracy_theories`](https://docs.rs/conspiracy_theories)
 
+## Cache consistency model
+
+The [TLA+ model](models/README.md) checks staged configuration refreshes, atomic
+publication, and retained snapshots across concurrent readers. It documents the
+semantic implementor contracts that Rust's types cannot enforce, the checked
+invariants, and the limits of the guarantees.
+
 ## Repository rulesets
 
 The [ruleset templates](.github/rulesets) match those in
