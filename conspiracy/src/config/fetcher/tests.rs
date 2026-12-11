@@ -3,6 +3,8 @@ use std::{io, sync::Mutex};
 use super::*;
 use crate::flight::Evaluation;
 
+const POLL_INTERVAL: NonZeroDuration = NonZeroDuration::new(Duration::from_secs(60)).unwrap();
+
 #[derive(Clone)]
 struct Layer(i32);
 
@@ -119,7 +121,7 @@ fn state(sources: &[TestSource<Layer>]) -> InnerFetcherState<Settings, Layer, Te
         config_source_layers: sources.iter().map(source_layer).collect(),
         environment: None,
     };
-    let initial: Settings = sources.fetch_latest().unwrap().try_into().unwrap();
+    let initial = sources.fetch_latest::<Settings>().unwrap();
     InnerFetcherState {
         current_config: Arc::new(ArcSwap::from_pointee(initial)),
         sources,
@@ -148,7 +150,7 @@ fn all_layers_use_one_environment_snapshot_and_failed_fetches_remain_stale() {
 fn dropping_the_fetcher_releases_the_polling_worker() {
     let source = TestSource::new(Layer(1));
     let fetcher = ConspiracyConfigFetcherBuilder::<_, (), TestEvaluator>::new(Box::new(source))
-        .build::<Settings>(Duration::from_millis(1))
+        .build::<Settings>(POLL_INTERVAL)
         .unwrap();
     let state = Arc::downgrade(&fetcher.current_config);
     drop(fetcher);
@@ -167,7 +169,7 @@ fn dropping_the_fetcher_releases_the_polling_worker() {
 fn fresh_sources_preserve_snapshot_without_refetching() {
     let source = TestSource::new(Layer(1));
     let mut state = state(std::slice::from_ref(&source));
-    let fetcher = ConspiracyConfigFetcher::new(state.current_config.clone());
+    let fetcher = ConspiracyConfigFetcher::new(state.current_config.clone(), mpsc::channel().0);
     let original = fetcher.latest_snapshot();
 
     assert!(state.poll().is_none());
@@ -179,7 +181,7 @@ fn fresh_sources_preserve_snapshot_without_refetching() {
 fn stale_source_publishes_new_snapshot_and_preserves_old_snapshot() {
     let source = TestSource::new(Layer(1));
     let mut state = state(std::slice::from_ref(&source));
-    let fetcher = ConspiracyConfigFetcher::new(state.current_config.clone());
+    let fetcher = ConspiracyConfigFetcher::new(state.current_config.clone(), mpsc::channel().0);
     let original = fetcher.latest_snapshot();
     source.update(Layer(2));
 
@@ -213,7 +215,7 @@ fn layers_are_refetched_in_order_and_last_layer_wins() {
 }
 
 #[test]
-fn source_failure_preserves_snapshot_and_is_retried() {
+fn source_failure_preserves_snapshot_and_next_poll_recovers() {
     let source = TestSource::new(Layer(1));
     let mut state = state(std::slice::from_ref(&source));
     let original = state.current_config.load_full();
@@ -227,6 +229,57 @@ fn source_failure_preserves_snapshot_and_is_retried() {
     let (_, after) = state.poll().unwrap();
     assert_eq!(*after, Settings(2));
     assert_eq!(source.fetches(), 3);
+}
+
+#[test]
+fn reverting_a_failed_update_to_the_committed_version_needs_no_refresh() {
+    let source = TestSource::new(Layer(1));
+    let mut state = state(std::slice::from_ref(&source));
+    let original = state.current_config.load_full();
+    source.update(Layer(2));
+    source.0.lock().unwrap().failing = true;
+    assert!(state.poll().is_none());
+
+    {
+        let mut source = source.0.lock().unwrap();
+        source.failing = false;
+        source.value = Layer(1);
+        source.etag = 1;
+    }
+    assert!(state.poll().is_none());
+    assert!(Arc::ptr_eq(&original, &state.current_config.load_full()));
+    assert_eq!(source.fetches(), 2);
+}
+
+#[test]
+fn conversion_failure_does_not_consume_source_or_environment_tags() {
+    let source = TestSource::new(Layer(1));
+    let mut state = state(std::slice::from_ref(&source));
+    let environment = TestSource::new(Arc::new(()));
+    state.sources.environment = Some((source_layer(&environment), Flattener::new(TestEvaluator)));
+    assert!(state.poll().is_some());
+    let original = state.current_config.load_full();
+    source.update(Layer(-1));
+    environment.update(Arc::new(()));
+
+    assert!(state.poll().is_none());
+    assert!(Arc::ptr_eq(&original, &state.current_config.load_full()));
+    assert_eq!(state.sources.config_source_layers[0].etag, 1);
+    assert_eq!(state.sources.environment.as_ref().unwrap().0.etag, 1);
+    assert!(state.poll().is_none());
+    assert_eq!(source.fetches(), 4);
+
+    source.0.lock().unwrap().value = Layer(2);
+    let (_, after) = state.poll().unwrap();
+    assert_eq!(*after, Settings(2));
+    assert_eq!(state.sources.config_source_layers[0].etag, 2);
+    assert_eq!(state.sources.environment.as_ref().unwrap().0.etag, 2);
+    assert!(state.poll().is_none());
+}
+
+#[test]
+fn polling_interval_cannot_represent_zero() {
+    assert!(NonZeroDuration::new(Duration::ZERO).is_none());
 }
 
 #[test]
@@ -268,7 +321,7 @@ fn builder_propagates_initial_source_and_conversion_errors() {
     let source = TestSource::new(Layer(1));
     source.0.lock().unwrap().failing = true;
     let result = ConspiracyConfigFetcherBuilder::<_, (), TestEvaluator>::new(Box::new(source))
-        .build::<Settings>(Duration::from_secs(60));
+        .build::<Settings>(POLL_INTERVAL);
     assert!(matches!(result, Err(error) if error.to_string() == "source unavailable"));
 
     let result = ConspiracyConfigFetcherBuilder::<_, (), TestEvaluator>::new(Box::new(
@@ -276,14 +329,14 @@ fn builder_propagates_initial_source_and_conversion_errors() {
     ))
     .static_environment((), TestEvaluator)
     .layer(Box::new(StaticCacheSource::new(Layer(-2))))
-    .build_self_restarting::<Settings, _>(Duration::from_secs(60), || {
+    .build_self_restarting::<Settings, _>(POLL_INTERVAL, || {
         panic!("restart handler must not run when building fails");
     });
     assert!(matches!(result, Err(error) if error.is::<std::num::TryFromIntError>()));
 }
 
 #[test]
-fn environment_failure_preserves_snapshot_and_is_retried() {
+fn environment_failure_preserves_snapshot_and_next_poll_recovers() {
     let source = TestSource::new(Layer(1));
     let mut state = state(std::slice::from_ref(&source));
     let original = state.current_config.load_full();
@@ -308,7 +361,7 @@ fn builder_propagates_initial_environment_error() {
 
     let result = ConspiracyConfigFetcherBuilder::new(Box::new(StaticCacheSource::new(Layer(1))))
         .environment(Box::new(environment), TestEvaluator)
-        .build::<Settings>(Duration::from_secs(60));
+        .build::<Settings>(POLL_INTERVAL);
 
     assert!(matches!(result, Err(error) if error.to_string() == "source unavailable"));
 }
