@@ -4,6 +4,7 @@ mod common;
 
 use std::{collections::HashMap, sync::mpsc, time::Duration};
 
+use common::*;
 use conspiracy::{
     config::{
         ConfigFetcher,
@@ -13,8 +14,6 @@ use conspiracy::{
     flight::cargo_like::CargoLikeEvaluator,
 };
 use toml::Value;
-
-use common::*;
 
 const BASE: &str = r#"
     port = 80

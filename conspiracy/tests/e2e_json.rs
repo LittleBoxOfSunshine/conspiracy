@@ -4,6 +4,7 @@ mod common;
 
 use std::{collections::HashMap, sync::mpsc, time::Duration};
 
+use common::*;
 use conspiracy::{
     config::{
         ConfigFetcher,
@@ -13,8 +14,6 @@ use conspiracy::{
     flight::cargo_like::CargoLikeEvaluator,
 };
 use serde_json::{Value, json};
-
-use common::*;
 
 const BASE: &str = r#"{
     "port": 80,

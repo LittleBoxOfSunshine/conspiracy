@@ -2,8 +2,9 @@
 mod tests {
     use std::collections::HashMap;
 
-    use crate::flight::{Flattener, cargo_like::CargoLikeEvaluator};
     use toml::Value;
+
+    use crate::flight::{Flattener, cargo_like::CargoLikeEvaluator};
 
     #[test]
     fn resolves_conditions_in_arrays_and_rejects_overlaps() {
