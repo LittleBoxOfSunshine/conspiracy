@@ -1,3 +1,14 @@
+//! Polling configuration fetchers built from a required base source and optional layers.
+//!
+//! Start with [`ConspiracyConfigFetcherBuilder::new`]. Every refresh flattens all
+//! source layers against one environment snapshot, then merges them in order.
+//! See [`crate::flight`] for conditional configuration syntax and merge precedence.
+//!
+//! Initial source, parse, flight evaluation, or typed conversion errors fail the
+//! build. Errors during polling are logged and preserve the last valid snapshot.
+//! After the fetcher is dropped, its polling worker stops on the next wake-up;
+//! previously obtained configuration snapshots remain valid.
+
 use std::{error::Error, sync::Arc, time::Duration};
 
 #[cfg(test)]

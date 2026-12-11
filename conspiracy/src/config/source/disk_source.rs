@@ -10,6 +10,22 @@ use super::{SourceEtag, TaggedSource};
 use crate::config::fetcher::FetcherResult;
 
 /// Reads a UTF-8 configuration file and parses it with a caller-provided function.
+///
+/// Freshness is determined by the file's modification time. Read and parse errors
+/// are returned by [`TaggedSource::fetch`].
+///
+/// # Example
+///
+/// ```
+/// # #[cfg(feature = "serde_json")]
+/// # {
+/// use conspiracy::config::source::disk_source::DiskSource;
+///
+/// let source = DiskSource::new("config.json", |text| {
+///     serde_json::from_str::<serde_json::Value>(text)
+/// });
+/// # }
+/// ```
 pub struct DiskSource<P> {
     path: PathBuf,
     parse: P,
