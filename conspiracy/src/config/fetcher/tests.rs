@@ -53,10 +53,10 @@ struct TestEvaluator;
 
 impl Evaluator for TestEvaluator {
     type Key = String;
-    type Environment = Arc<()>;
+    type Environment = ();
     type Error = io::Error;
 
-    fn evaluate(&self, _: &Arc<()>, _: &String) -> Evaluation<Self::Error> {
+    fn evaluate(&self, _: &(), _: &String) -> Evaluation<Self::Error> {
         unreachable!("test layers have no keys")
     }
 }
@@ -123,6 +123,43 @@ fn state(sources: &[TestSource<Layer>]) -> InnerFetcherState<Settings, Layer, Te
     InnerFetcherState {
         current_config: Arc::new(ArcSwap::from_pointee(initial)),
         sources,
+    }
+}
+
+#[test]
+fn all_layers_use_one_environment_snapshot_and_failed_fetches_remain_stale() {
+    let sources = [TestSource::new(Layer(1)), TestSource::new(Layer(2))];
+    let mut state = state(&sources);
+    let environment = TestSource::new(Arc::new(()));
+    state.sources.environment = Some((source_layer(&environment), Flattener::new(TestEvaluator)));
+    sources[1].0.lock().unwrap().failing = true;
+
+    assert!(state.poll().is_none());
+    assert_eq!(environment.fetches(), 1);
+    assert_eq!(**state.current_config.load(), Settings(2));
+
+    sources[1].0.lock().unwrap().failing = false;
+    assert!(state.poll().is_some());
+    assert_eq!(environment.fetches(), 2);
+    assert!(state.poll().is_none());
+}
+
+#[test]
+fn dropping_the_fetcher_releases_the_polling_worker() {
+    let source = TestSource::new(Layer(1));
+    let fetcher = ConspiracyConfigFetcherBuilder::<_, (), TestEvaluator>::new(Box::new(source))
+        .build::<Settings>(Duration::from_millis(1))
+        .unwrap();
+    let state = Arc::downgrade(&fetcher.current_config);
+    drop(fetcher);
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while state.upgrade().is_some() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "polling worker did not stop"
+        );
+        std::thread::sleep(Duration::from_millis(1));
     }
 }
 

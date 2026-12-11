@@ -7,6 +7,11 @@ crates.
 
 See [docs.rs](https://docs.rs/conspiracy_macros) for full details.
 
+The `flight` module defines `Evaluator`, `Flattenable`, and `Merge`, while
+`config::source` defines `TaggedSource` and its result/version types. These
+contracts have no default dependencies. Enable the optional `serde_json` or
+`toml` feature for implementations on that format's `Value` type.
+
 ## License
 
 This project is licensed under either of

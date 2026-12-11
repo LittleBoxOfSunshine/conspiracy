@@ -4,6 +4,7 @@ use std::{error::Error, sync::Arc, time::Duration};
 mod tests;
 
 use arc_swap::ArcSwap;
+pub use conspiracy_theories::config::source::{FetcherError, FetcherResult};
 use conspiracy_theories::config::{ConfigFetcher, RestartRequired};
 
 use crate::{
@@ -12,9 +13,6 @@ use crate::{
 };
 
 pub type BoxedTaggedSource<T> = Box<dyn TaggedSource<T> + Send>;
-pub type FetcherError = Box<dyn Error + Send + Sync>;
-pub type FetcherResult<T> = Result<T, FetcherError>;
-
 struct SourceLayer<T> {
     etag: SourceEtag,
     source: BoxedTaggedSource<T>,
@@ -24,12 +22,6 @@ impl<T> SourceLayer<T> {
     fn is_fresh(&self) -> bool {
         self.source.is_fresh(self.etag)
     }
-
-    fn fetch(&mut self) -> FetcherResult<T> {
-        let (new_etag, config) = self.source.fetch()?;
-        self.etag = new_etag;
-        Ok(config)
-    }
 }
 
 // T config type I intermediate config type (e.g. serde_json::Value, toml::Value, etc)
@@ -38,9 +30,14 @@ struct InnerFetcherState<C, I, E: Evaluator> {
     sources: InnerSource<I, E>,
 }
 
+type EnvironmentLayer<E> = (
+    SourceLayer<Arc<<E as Evaluator>::Environment>>,
+    Flattener<E>,
+);
+
 struct InnerSource<I, E: Evaluator> {
     config_source_layers: Vec<SourceLayer<I>>,
-    environment: Option<(SourceLayer<E::Environment>, Flattener<E>)>,
+    environment: Option<EnvironmentLayer<E>>,
 }
 
 impl<C, I: Flattenable + Merge, E: Evaluator<Key = I::Key>> InnerFetcherState<C, I, E> {
@@ -87,28 +84,51 @@ impl<I: Flattenable + Merge, E: Evaluator<Key = I::Key>> InnerSource<I, E> {
     }
 
     fn fetch_latest_inner(&mut self) -> FetcherResult<I> {
-        let mut flattened_config =
-            Self::fetch_config_layer(&mut self.environment, &mut self.config_source_layers[0])?;
+        let environment_snapshot = match self.environment.as_ref() {
+            Some((source, flattener)) => {
+                let (etag, snapshot) = source.source.fetch()?;
+                Some((etag, snapshot, flattener))
+            }
+            None => None,
+        };
+        let environment = environment_snapshot
+            .as_ref()
+            .map(|(_, snapshot, flattener)| (snapshot.as_ref(), *flattener));
+        let mut layers = self.config_source_layers.iter();
+        let base_layer = layers
+            .next()
+            .ok_or_else(|| std::io::Error::other("a base configuration source is required"))?;
+        let (etag, mut flattened_config) = Self::fetch_config_layer(environment, base_layer)?;
+        let mut etags = vec![etag];
 
-        for layer in self.config_source_layers.iter_mut().skip(1) {
-            let next_config = Self::fetch_config_layer(&mut self.environment, layer)?;
+        for layer in layers {
+            let (etag, next_config) = Self::fetch_config_layer(environment, layer)?;
             flattened_config.overriding_merge(next_config);
+            etags.push(etag);
+        }
+
+        // Commit freshness only after every source and flight has resolved successfully.
+        for (layer, etag) in self.config_source_layers.iter_mut().zip(etags) {
+            layer.etag = etag;
+        }
+        let environment_etag = environment_snapshot.map(|(etag, _, _)| etag);
+        if let (Some(etag), Some((source, _))) = (environment_etag, self.environment.as_mut()) {
+            source.etag = etag;
         }
 
         Ok(flattened_config)
     }
 
     fn fetch_config_layer(
-        environment: &mut Option<(SourceLayer<E::Environment>, Flattener<E>)>,
-        layer: &mut SourceLayer<I>,
-    ) -> FetcherResult<I> {
-        let mut flattened_config = layer.fetch()?;
-        if let Some((environment, flattener)) = environment.as_mut() {
-            let env = environment.fetch()?;
-            flattener.flatten(&env, &mut flattened_config)?;
+        environment: Option<(&E::Environment, &Flattener<E>)>,
+        layer: &SourceLayer<I>,
+    ) -> FetcherResult<(SourceEtag, I)> {
+        let (etag, mut flattened_config) = layer.source.fetch()?;
+        if let Some((environment, flattener)) = environment {
+            flattener.flatten(environment, &mut flattened_config)?;
         }
 
-        Ok(flattened_config)
+        Ok((etag, flattened_config))
     }
 }
 
@@ -130,9 +150,8 @@ impl<T> ConfigFetcher<T> for ConspiracyConfigFetcher<T> {
     }
 }
 
-#[derive(Default)]
 pub struct ConspiracyConfigFetcherBuilder<T: Flattenable + Merge, Env, Eval> {
-    // TODO: Consider avoid Box with generic layer stack
+    // Boxing permits heterogeneous source types in a runtime-sized layer stack.
     config_source_layers: Vec<BoxedTaggedSource<T>>,
     environment: Option<(BoxedTaggedSource<Arc<Env>>, Eval)>,
 }
@@ -140,7 +159,7 @@ pub struct ConspiracyConfigFetcherBuilder<T: Flattenable + Merge, Env, Eval> {
 impl<
     I: Flattenable + Merge + 'static,
     Env: Send + Sync + 'static,
-    Eval: Evaluator<Key = I::Key, Environment = Arc<Env>> + Send + 'static,
+    Eval: Evaluator<Key = I::Key, Environment = Env> + Send + 'static,
 > ConspiracyConfigFetcherBuilder<I, Env, Eval>
 {
     pub fn new(base_source: BoxedTaggedSource<I>) -> Self {
@@ -244,6 +263,9 @@ impl<
         std::thread::spawn(move || {
             loop {
                 std::thread::sleep(polling_interval);
+                if Arc::strong_count(&inner.current_config) == 1 {
+                    break;
+                }
                 if let Some((before, after)) = inner.poll() {
                     handle_restart_requested(before, after);
                 }

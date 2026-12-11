@@ -1,5 +1,7 @@
 use std::sync::Arc;
 
+pub mod source;
+
 /// Fetches the current state of configuration as a shared atomic snapshot. Implementors of this
 /// trait use atomic copy on write semantics to optimize reads as far as possible. On typical
 /// processor architectures, this will be a lock-free read. Snapshots are cheap because they are

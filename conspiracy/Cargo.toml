@@ -12,8 +12,8 @@ keywords = ["config", "configuration"]
 [features]
 default = ["cfg_flights", "serde_json", "toml"]
 cfg_flights = ["dep:pest", "dep:pest_derive"]
-serde_json = ["dep:serde_json"]
-toml = ["dep:toml"]
+serde_json = ["dep:serde_json", "conspiracy_theories/serde_json"]
+toml = ["dep:toml", "conspiracy_theories/toml"]
 
 [dependencies]
 arc-swap.workspace = true
@@ -30,3 +30,4 @@ tracing.workspace = true
 serde.workspace = true
 serde_with.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
