@@ -6,10 +6,16 @@
 //!
 //! Initial source, parse, flight evaluation, or typed conversion errors fail the
 //! build. Errors during polling are logged and preserve the last valid snapshot.
-//! After the fetcher is dropped, its polling worker stops on the next wake-up;
+//! Freshness tags are acknowledged only after typed conversion succeeds, so failed
+//! updates are retried. Polling intervals must be greater than zero.
+//! Dropping the fetcher wakes its polling worker to stop after any in-progress work;
 //! previously obtained configuration snapshots remain valid.
 
-use std::{error::Error, sync::Arc, time::Duration};
+use std::{
+    error::Error,
+    sync::{Arc, mpsc},
+    time::Duration,
+};
 
 #[cfg(test)]
 mod tests;
@@ -26,6 +32,7 @@ use crate::{
 pub type BoxedTaggedSource<T> = Box<dyn TaggedSource<T> + Send>;
 struct SourceLayer<T> {
     etag: SourceEtag,
+    pending_etag: Option<SourceEtag>,
     source: BoxedTaggedSource<T>,
 }
 
@@ -49,6 +56,7 @@ type EnvironmentLayer<E> = (
 struct InnerSource<I, E: Evaluator> {
     config_source_layers: Vec<SourceLayer<I>>,
     environment: Option<EnvironmentLayer<E>>,
+    retry_required: bool,
 }
 
 impl<C, I: Flattenable + Merge, E: Evaluator<Key = I::Key>> InnerFetcherState<C, I, E> {
@@ -63,6 +71,7 @@ impl<C, I: Flattenable + Merge, E: Evaluator<Key = I::Key>> InnerFetcherState<C,
             let updated_config = Arc::new(try_into_config(updated_config).ok()?);
             let current_config = self.current_config.load().clone();
             self.current_config.store(updated_config.clone());
+            self.sources.commit();
             return Some((current_config, updated_config));
         }
 
@@ -78,7 +87,7 @@ impl<I: Flattenable + Merge, E: Evaluator<Key = I::Key>> InnerSource<I, E> {
             .iter()
             .all(|layer| layer.is_fresh());
 
-        if !environment_fresh || !all_layers_fresh {
+        if self.retry_required || !environment_fresh || !all_layers_fresh {
             let latest = self.fetch_latest()?;
             return Ok(Some(latest));
         }
@@ -87,11 +96,10 @@ impl<I: Flattenable + Merge, E: Evaluator<Key = I::Key>> InnerSource<I, E> {
     }
 
     fn fetch_latest(&mut self) -> FetcherResult<I> {
-        self.fetch_latest_inner()
-            .inspect(|_| tracing::debug!("Applying updated config or environment"))
-            .inspect_err(|error| {
-                tracing::error!(%error, "Failed to fetch latest config or environment");
-            })
+        self.retry_required = true;
+        self.fetch_latest_inner().inspect_err(|error| {
+            tracing::error!(%error, "Failed to fetch latest config or environment");
+        })
     }
 
     fn fetch_latest_inner(&mut self) -> FetcherResult<I> {
@@ -118,16 +126,30 @@ impl<I: Flattenable + Merge, E: Evaluator<Key = I::Key>> InnerSource<I, E> {
             etags.push(etag);
         }
 
-        // Commit freshness only after every source and flight has resolved successfully.
         for (layer, etag) in self.config_source_layers.iter_mut().zip(etags) {
-            layer.etag = etag;
+            layer.pending_etag = Some(etag);
         }
         let environment_etag = environment_snapshot.map(|(etag, _, _)| etag);
         if let (Some(etag), Some((source, _))) = (environment_etag, self.environment.as_mut()) {
-            source.etag = etag;
+            source.pending_etag = Some(etag);
         }
 
         Ok(flattened_config)
+    }
+
+    fn commit(&mut self) {
+        for layer in &mut self.config_source_layers {
+            if let Some(etag) = layer.pending_etag.take() {
+                layer.etag = etag;
+            }
+        }
+        if let Some((source, _)) = &mut self.environment
+            && let Some(etag) = source.pending_etag.take()
+        {
+            source.etag = etag;
+        }
+        self.retry_required = false;
+        tracing::debug!("Applied updated config or environment");
     }
 
     fn fetch_config_layer(
@@ -145,12 +167,14 @@ impl<I: Flattenable + Merge, E: Evaluator<Key = I::Key>> InnerSource<I, E> {
 
 pub struct ConspiracyConfigFetcher<T> {
     current_config: Arc<ArcSwap<T>>,
+    _stop: mpsc::Sender<()>,
 }
 
 impl<T> ConspiracyConfigFetcher<T> {
-    fn new(initial_config: Arc<ArcSwap<T>>) -> Self {
+    fn new(initial_config: Arc<ArcSwap<T>>, stop: mpsc::Sender<()>) -> Self {
         Self {
             current_config: initial_config,
+            _stop: stop,
         }
     }
 }
@@ -236,6 +260,14 @@ impl<
     where
         I: TryInto<C, Error: Error + Send + Sync> + Merge,
     {
+        if polling_interval.is_zero() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "The config polling interval must be greater than zero",
+            )
+            .into());
+        }
+
         let config_source_layers: Vec<SourceLayer<I>> = self
             .config_source_layers
             .into_iter()
@@ -245,6 +277,7 @@ impl<
                 // immediately fetch from it below. Avoiding that temporary 0 for sake of pureness
                 // harms readability.
                 etag: Default::default(),
+                pending_etag: None,
                 source,
             })
             .collect();
@@ -253,6 +286,7 @@ impl<
             (
                 SourceLayer {
                     etag: Default::default(),
+                    pending_etag: None,
                     source,
                 },
                 Flattener::new(evaluator),
@@ -262,28 +296,31 @@ impl<
         let mut sources = InnerSource {
             config_source_layers,
             environment,
+            retry_required: true,
         };
         let current_config = Arc::new(ArcSwap::from_pointee(try_into_config(
             sources.fetch_latest()?,
         )?));
+        sources.commit();
         let mut inner = InnerFetcherState {
             current_config: current_config.clone(),
             sources,
         };
 
-        std::thread::spawn(move || {
-            loop {
-                std::thread::sleep(polling_interval);
-                if Arc::strong_count(&inner.current_config) == 1 {
-                    break;
+        let (stop, stopped) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("conspiracy-config".into())
+            .spawn(move || {
+                while let Err(mpsc::RecvTimeoutError::Timeout) =
+                    stopped.recv_timeout(polling_interval)
+                {
+                    if let Some((before, after)) = inner.poll() {
+                        handle_restart_requested(before, after);
+                    }
                 }
-                if let Some((before, after)) = inner.poll() {
-                    handle_restart_requested(before, after);
-                }
-            }
-        });
+            })?;
 
-        Ok(ConspiracyConfigFetcher::new(current_config))
+        Ok(ConspiracyConfigFetcher::new(current_config, stop))
     }
 }
 

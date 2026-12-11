@@ -22,15 +22,18 @@ merges layers, and publishes typed atomic snapshots. Later layers override earli
 matching sections recursively override defaults, while arrays and scalars are replaced.
 Use explicit layers when multiple matching sections need a defined precedence.
 
-Use `StaticCacheSource` for in-memory values or `DiskSource::json(path)`
-(`DiskSource::toml(path)` for TOML) for UTF-8 files. File updates must have distinct modification times;
+Use `StaticCacheSource` for in-memory values or
+`DiskSource::new(path, |text| serde_json::from_str::<serde_json::Value>(text))`
+(`DiskSource::new(path, |text| toml::from_str::<toml::Value>(text))` for TOML) for UTF-8 files.
+File updates must have distinct modification times;
 atomic replacement is recommended. Implement `TryFrom` for the format value to deserialize
-your config type. The `flight` module documentation contains a complete example.
+your config type. The `flight::cargo_like` module documentation contains a complete example.
 
 Reload errors retain the last good snapshot, are logged through `tracing`, and are retried.
 Restart-required changes can invoke an application-provided callback via
 `build_self_restarting`; without a callback they produce a warning. Dropping the fetcher
 stops polling after in-progress work completes.
+Polling intervals must be greater than zero.
 
 The default features are `cfg_flights`, `serde_json`, and `toml`; each can be disabled independently.
 
