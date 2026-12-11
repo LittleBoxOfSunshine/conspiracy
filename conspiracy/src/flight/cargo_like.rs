@@ -4,6 +4,10 @@ use pest::{Parser, iterators::Pair};
 
 use crate::flight::{Evaluation, Evaluator};
 
+/// Evaluates `cfg(...)` keys against environment entries.
+///
+/// Other keys are unconditional. A conditional key must contain one complete
+/// expression; malformed expressions and trailing input return an evaluation error.
 #[derive(Default)]
 pub struct CargoLikeEvaluator {}
 
@@ -104,13 +108,90 @@ impl Evaluator for CargoLikeEvaluator {
         if key.starts_with("cfg(") {
             match CargoCfgLikeParser::parse(Rule::cfg_expr, key) {
                 Ok(mut pairs) => {
-                    let pair = pairs.next().expect("cfg_expr always has 1 child predicate");
+                    let pair = pairs
+                        .next()
+                        .expect("cfg_expr always has a parsed expression")
+                        .into_inner()
+                        .next()
+                        .expect("cfg_expr always has 1 child predicate");
                     Evaluation::Conditional(Ok(Self::parse_cfg_expr(pair).evaluate(environment)))
                 }
                 Err(e) => Evaluation::Conditional(Err(e)),
             }
         } else {
             Evaluation::Unconditional
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn environment() -> HashMap<String, String> {
+        HashMap::from([
+            ("region".into(), "west".into()),
+            ("enabled".into(), String::new()),
+        ])
+    }
+
+    #[test]
+    fn ordinary_keys_are_unconditional() {
+        for key in ["", "region", "configuration", "cfg", "cfg_enabled"] {
+            assert!(matches!(
+                CargoLikeEvaluator::default().evaluate(&environment(), &key.into()),
+                Evaluation::Unconditional
+            ));
+        }
+    }
+
+    #[test]
+    fn evaluates_presence_values_and_nested_logic() {
+        for (key, expected) in [
+            ("cfg(enabled)", true),
+            ("cfg(missing)", false),
+            ("cfg(region = \"west\")", true),
+            ("cfg(region = \"east\")", false),
+            ("cfg(missing = \"west\")", false),
+            ("cfg(enabled = \"\")", true),
+            ("cfg(not(missing))", true),
+            ("cfg(not(enabled))", false),
+            ("cfg(all(enabled, region = \"west\",))", true),
+            ("cfg(all(enabled, missing))", false),
+            ("cfg(any(missing, enabled))", true),
+            ("cfg(any(missing, region = \"east\"))", false),
+            (
+                "cfg(all(enabled, any(region = \"east\", not(missing))))",
+                true,
+            ),
+            ("cfg(\n all(\t enabled, region = \"west\" )\n)", true),
+            ("cfg(alligator)", false),
+        ] {
+            match CargoLikeEvaluator::default().evaluate(&environment(), &key.into()) {
+                Evaluation::Conditional(Ok(actual)) => assert_eq!(actual, expected, "{key}"),
+                _ => panic!("expected a valid conditional: {key}"),
+            }
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_and_partially_parsed_conditions() {
+        for key in [
+            "cfg()",
+            "cfg(enabled",
+            "cfg(region = west)",
+            "cfg(not(enabled, missing))",
+            "cfg(unknown(enabled))",
+            "cfg(enabled)trailing",
+            "cfg(enabled))",
+        ] {
+            assert!(
+                matches!(
+                    CargoLikeEvaluator::default().evaluate(&environment(), &key.into()),
+                    Evaluation::Conditional(Err(_))
+                ),
+                "{key}"
+            );
         }
     }
 }
