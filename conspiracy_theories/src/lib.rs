@@ -9,6 +9,18 @@
 //! This is the collection of traits re-exported by the configuration crate [`conspiracy`](https://crates.io/crates/conspiracy).
 //! Conspiracy is a very opinionated crate, but each component is designed to be used in isolation
 //! or replaced if desired. This provides a minimal dependency for alternate implementations.
+//!
+//! # Shared contracts
+//!
+//! The [`flight`] module defines [`flight::Evaluator`], [`flight::Flattenable`],
+//! and [`flight::Merge`]. The [`config::source`] module defines
+//! [`config::source::TaggedSource`] and its result/version types. These contracts
+//! remain re-exported by `conspiracy`.
+//!
+//! This crate has no default dependencies. Enable the optional `serde_json` or
+//! `toml` feature for implementations on that format's `Value` type. The matching
+//! `conspiracy` features forward to these implementations.
 
 pub mod config;
 pub mod feature;
+pub mod flight;

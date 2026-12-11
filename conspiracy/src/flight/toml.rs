@@ -1,48 +1,43 @@
-use toml::Value;
-
-use crate::flight::Flattenable;
-
-impl Flattenable for Value {
-    type Key = String;
-
-    fn children_keys(&self) -> Option<impl Iterator<Item = &Self::Key>> {
-        match self {
-            Value::Table(table) => Some(table.keys()),
-            _ => None,
-        }
-    }
-
-    fn children_values_mut(&mut self) -> Option<impl Iterator<Item = &mut Self>> {
-        match self {
-            Value::Table(table) => Some(table.iter_mut().map(|(_, v)| v)),
-            _ => None,
-        }
-    }
-
-    fn promote_child(&mut self, key: &Self::Key) {
-        if let Value::Table(self_table) = self
-            && let Some(child) = self_table.remove(key)
-            && let Value::Table(child) = child
-        {
-            for (k, v) in child {
-                self_table.insert(k, v);
-            }
-        }
-    }
-
-    fn drop_child(&mut self, key: &Self::Key) {
-        if let Value::Table(table) = self {
-            table.remove(key);
-        }
-    }
-}
-
 #[cfg(all(test, feature = "cfg_flights"))]
 mod tests {
     use std::collections::HashMap;
 
-    use super::*;
+    use toml::Value;
+
     use crate::flight::{Flattener, cargo_like::CargoLikeEvaluator};
+
+    #[test]
+    fn resolves_conditions_in_arrays_and_rejects_overlaps() {
+        let mut config: Value = toml::from_str(
+            r#"
+                [[items]]
+                [items."cfg(not(missing))"."cfg(not(other))"]
+                selected = true
+            "#,
+        )
+        .unwrap();
+        Flattener::new(CargoLikeEvaluator::default())
+            .flatten(&HashMap::new(), &mut config)
+            .unwrap();
+        let expected: Value = toml::from_str("[[items]]\nselected = true").unwrap();
+        assert_eq!(config, expected);
+
+        let mut overlapping: Value = toml::from_str(
+            r#"
+                ["cfg(not(a))"]
+                first = true
+                ["cfg(not(b))"]
+                second = true
+            "#,
+        )
+        .unwrap();
+        let result = Flattener::new(CargoLikeEvaluator::default())
+            .flatten(&HashMap::new(), &mut overlapping);
+        assert!(matches!(
+            result,
+            Err(crate::flight::FlattenError::OverlappingFlights)
+        ));
+    }
 
     #[test]
     fn flattens_nested_conditions_and_preserves_ordinary_values() {

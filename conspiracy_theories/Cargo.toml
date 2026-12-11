@@ -8,3 +8,11 @@ license = "MIT OR Apache-2.0"
 repository = "https://github.com/LittleBoxOfSunshine/conspiracy"
 readme = "README.md"
 keywords = ["config", "configuration"]
+
+[features]
+serde_json = ["dep:serde_json"]
+toml = ["dep:toml"]
+
+[dependencies]
+serde_json = { workspace = true, optional = true }
+toml = { workspace = true, optional = true }

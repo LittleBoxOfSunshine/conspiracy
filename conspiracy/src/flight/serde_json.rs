@@ -1,43 +1,3 @@
-use serde_json::Value;
-
-use crate::flight::Flattenable;
-
-#[cfg(feature = "serde_json")]
-impl Flattenable for Value {
-    type Key = String;
-
-    fn children_keys(&self) -> Option<impl Iterator<Item = &Self::Key>> {
-        match self {
-            Value::Object(map) => Some(map.keys()),
-            _ => None,
-        }
-    }
-
-    fn children_values_mut(&mut self) -> Option<impl Iterator<Item = &mut Self>> {
-        match self {
-            Value::Object(map) => Some(map.iter_mut().map(|(_, v)| v)),
-            _ => None,
-        }
-    }
-
-    fn promote_child(&mut self, key: &Self::Key) {
-        if let Value::Object(self_map) = self
-            && let Some(child) = self_map.remove(key)
-            && let Value::Object(child) = child
-        {
-            for (k, v) in child {
-                self_map.insert(k, v);
-            }
-        }
-    }
-
-    fn drop_child(&mut self, key: &Self::Key) {
-        if let Value::Object(map) = self {
-            map.remove(key);
-        }
-    }
-}
-
 #[cfg(all(test, feature = "cfg_flights"))]
 mod tests {
     use std::collections::HashMap;
@@ -45,6 +5,58 @@ mod tests {
     use serde_json::json;
 
     use crate::flight::{Flattener, cargo_like::CargoLikeEvaluator};
+
+    #[test]
+    fn resolves_conditions_exposed_by_promotion_and_inside_arrays() {
+        let mut config = json!({
+            "cfg(enabled)": {"cfg(not(missing))": {"selected": true}},
+            "items": [{"cfg(enabled)": {"selected": true}}]
+        });
+        Flattener::new(CargoLikeEvaluator::default())
+            .flatten(
+                &HashMap::from([("enabled".into(), String::new())]),
+                &mut config,
+            )
+            .unwrap();
+        assert_eq!(
+            config,
+            json!({"selected": true, "items": [{"selected": true}]})
+        );
+    }
+
+    #[test]
+    fn overlapping_flights_are_rejected_before_changing_the_table() {
+        let mut config = json!({
+            "cfg(not(a))": {"first": true},
+            "cfg(not(b))": {"second": true}
+        });
+        let original = config.clone();
+        let result =
+            Flattener::new(CargoLikeEvaluator::default()).flatten(&HashMap::new(), &mut config);
+        assert!(matches!(
+            result,
+            Err(crate::flight::FlattenError::OverlappingFlights)
+        ));
+        assert_eq!(config, original);
+    }
+
+    #[test]
+    fn deep_trees_are_flattened_without_recursive_calls() {
+        let mut config = serde_json::Value::Bool(true);
+        for _ in 0..20_000 {
+            config = serde_json::Value::Array(vec![config]);
+        }
+        Flattener::new(CargoLikeEvaluator::default())
+            .flatten(&HashMap::new(), &mut config)
+            .unwrap();
+        for _ in 0..20_000 {
+            let serde_json::Value::Array(mut values) = config else {
+                panic!("array nesting was changed");
+            };
+            config = values.pop().unwrap();
+        }
+        assert_eq!(config, json!(true));
+    }
 
     #[test]
     fn flattens_nested_conditions_and_preserves_ordinary_values() {

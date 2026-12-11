@@ -1,3 +1,53 @@
+//! Cargo-style `cfg(...)` predicates for configuration keys.
+//!
+//! A bare name such as `cfg(canary)` checks whether the environment contains that
+//! key, even if its value is empty. `cfg(region = "us-east")` compares string values.
+//! Combine predicates with `all(...)`, `any(...)`, and `not(...)`; `any` expresses
+//! membership in a set of names. Missing keys never match a presence or value test.
+//! Keys that do not start with `cfg(` are ordinary, unconditional settings.
+//!
+//! # Example: a regional orders service
+//!
+//! This TOML file uses ordinary defaults, disjoint regional groups, and independent
+//! development/canary overrides. Supply environment entries such as
+//! `region = "us-west"`, `environment = "production"`, and `canary = ""` through
+//! the configuration fetcher's environment source.
+//!
+//! ```toml
+//! service_name = "orders-api"
+//! shutdown_timeout_seconds = 30
+//!
+//! [http]
+//! listen_address = "0.0.0.0:8080"
+//! request_timeout_seconds = 15
+//!
+//! [http.'cfg(region = "local")']
+//! listen_address = "127.0.0.1:8080"
+//!
+//! [database]
+//! endpoint = "https://db.global.example.com"
+//! pool_size = 20
+//!
+//! [database.'cfg(any(region = "us-east", region = "us-west"))']
+//! endpoint = "https://db.us.example.com"
+//!
+//! [database.'cfg(any(region = "eu-west", region = "eu-central"))']
+//! endpoint = "https://db.eu.example.com"
+//!
+//! [logging]
+//! level = "info"
+//! [logging.'cfg(environment = "development")']
+//! level = "debug"
+//!
+//! [telemetry]
+//! sample_rate = 0.05
+//! [telemetry.'cfg(all(canary, not(region = "local")))']
+//! sample_rate = 1.0
+//! ```
+//!
+//! Flights at the same table must be mutually exclusive; see the
+//! [good and bad overlap examples](super) before adding another regional override.
+
 use std::{collections::HashMap, hash::Hash};
 
 use pest::{Parser, iterators::Pair};
@@ -127,6 +177,62 @@ impl Evaluator for CargoLikeEvaluator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "toml")]
+    fn documented_toml(source: &str) -> Vec<toml::Value> {
+        let docs = source
+            .lines()
+            .filter_map(|line| line.strip_prefix("//! "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        docs.split("```toml\n")
+            .skip(1)
+            .map(|block| toml::from_str(block.split("```").next().unwrap()).unwrap())
+            .collect()
+    }
+
+    #[cfg(feature = "toml")]
+    #[test]
+    fn documented_regional_sample_and_overlap_examples_match_the_contract() {
+        let sample = documented_toml(include_str!("cargo_like.rs")).remove(0);
+        for (region, endpoint) in [
+            ("us-east", "https://db.us.example.com"),
+            ("us-west", "https://db.us.example.com"),
+            ("eu-west", "https://db.eu.example.com"),
+            ("eu-central", "https://db.eu.example.com"),
+            ("local", "https://db.global.example.com"),
+            ("ap-south", "https://db.global.example.com"),
+        ] {
+            let environment = HashMap::from([
+                ("region".into(), region.into()),
+                ("environment".into(), "development".into()),
+                ("canary".into(), String::new()),
+            ]);
+            let mut config = sample.clone();
+            crate::flight::Flattener::new(CargoLikeEvaluator::default())
+                .flatten(&environment, &mut config)
+                .unwrap();
+            assert_eq!(config["database"]["endpoint"].as_str(), Some(endpoint));
+            assert_eq!(config["logging"]["level"].as_str(), Some("debug"));
+            assert_eq!(config["database"]["pool_size"].as_integer(), Some(20));
+            assert_eq!(config["service_name"].as_str(), Some("orders-api"));
+            assert_eq!(
+                config["telemetry"]["sample_rate"].as_float(),
+                Some(if region == "local" { 0.05 } else { 1.0 })
+            );
+        }
+
+        let mut examples = documented_toml(include_str!("../flight.rs")).into_iter();
+        let environment = HashMap::from([("region".into(), "us-east".into())]);
+        let flattener = crate::flight::Flattener::new(CargoLikeEvaluator::default());
+        flattener
+            .flatten(&environment, &mut examples.next().unwrap())
+            .unwrap();
+        assert!(matches!(
+            flattener.flatten(&environment, &mut examples.next().unwrap()),
+            Err(crate::flight::FlattenError::OverlappingFlights)
+        ));
+    }
 
     fn environment() -> HashMap<String, String> {
         HashMap::from([
