@@ -15,6 +15,18 @@ pub mod source;
 ///
 /// In this way, callers get high performance and more importantly *consistent* (atomic) application
 /// of config updates.
+///
+/// # Consistency contract
+///
+/// Each call must return one complete, valid snapshot. Once shared, its configuration data,
+/// including transitively shared fields, must remain unchanged for the lifetime of every
+/// outstanding snapshot. Updates publish a replacement rather than modifying shared data.
+/// `Arc`, `Send`, and `Sync` do not enforce this semantic immutability: interior-mutable fields
+/// and externally retained mutable aliases can violate it even in safe Rust.
+///
+/// Callers may edit detached, owned copies, but must not mutate data shared with a snapshot.
+/// Retaining one snapshot defines a transaction; separate calls (including calls through
+/// sub-config fetchers) may return different generations.
 pub trait ConfigFetcher<T> {
     /// Get a shared copy of the currently active configuration state.
     fn latest_snapshot(&self) -> Arc<T>;
@@ -25,7 +37,10 @@ pub trait ConfigFetcher<T> {
 /// separation of concerns, lower coupling, and less boilerplate in testing without having to give
 /// up the safety and consumption ease of use of static typing.
 pub trait AsField<T> {
-    /// Share a copy of a sub-config.
+    /// Share the sub-config belonging to this snapshot, not one from a different generation.
+    ///
+    /// The returned data must obey the same lifetime-long immutability contract as the parent
+    /// snapshot and remain valid even after the parent is dropped.
     fn share(&self) -> Arc<T>;
 }
 
@@ -37,5 +52,6 @@ pub trait AsField<T> {
 pub trait RestartRequired {
     /// Compare against another snapshot. If any `#[conspiracy(restart)]` tagged fields have changed it will
     /// return `true`.
+    /// Comparing snapshots must not mutate their configuration data.
     fn restart_required(&self, other: &Self) -> bool;
 }
