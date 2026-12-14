@@ -371,3 +371,6 @@ packages-microsoft-prod*
 
 # OES Files
 DependsMgr*
+
+# TLC-generated trace artifacts
+/models/*_TTrace_*.bin

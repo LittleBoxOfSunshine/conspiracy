@@ -15,6 +15,9 @@ pub enum Evaluation<Error> {
 }
 
 /// Evaluates conditional keys against a borrowed environment snapshot.
+///
+/// Snapshot-consistent implementations must evaluate against the supplied environment without
+/// changing it or consulting a different mutable environment partway through a refresh.
 pub trait Evaluator {
     type Key: Clone;
     type Environment;
@@ -26,6 +29,10 @@ pub trait Evaluator {
 }
 
 /// A configuration tree whose conditional sections can be removed or promoted.
+///
+/// Mutations must be confined to the owned, unpublished tree. They must not change previously
+/// fetched or published snapshots through shared interior-mutable aliases. Traversal and
+/// promotion must make progress so flattening terminates.
 pub trait Flattenable {
     type Key: Clone;
 
@@ -38,6 +45,8 @@ pub trait Flattenable {
 }
 
 /// Combines configuration layers, with the later layer taking precedence.
+///
+/// Merging must not mutate any previously published snapshot through a shared alias.
 pub trait Merge {
     /// Recursively merges objects/tables; other values, including arrays, are replaced.
     fn overriding_merge(&mut self, other: Self);
