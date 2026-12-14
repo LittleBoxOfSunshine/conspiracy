@@ -1,4 +1,8 @@
-use std::{io, sync::Mutex};
+use std::{
+    io,
+    sync::{Mutex, mpsc},
+    time::Instant,
+};
 
 use super::*;
 use crate::flight::Evaluation;
@@ -128,6 +132,108 @@ fn state(sources: &[TestSource<Layer>]) -> InnerFetcherState<Settings, Layer, Te
     }
 }
 
+fn snapshot_fetcher(current_config: Arc<ArcSwap<Settings>>) -> ConspiracyConfigFetcher<Settings> {
+    let task = PollingTaskBuilder::new()
+        .initial_delay(POLL_INTERVAL.get())
+        .try_task(POLL_INTERVAL.get(), || {})
+        .unwrap();
+    ConspiracyConfigFetcher::new(current_config, task)
+}
+
+struct ObservedSource {
+    source: TestSource<Layer>,
+    polls: mpsc::Sender<Instant>,
+}
+
+impl TaggedSource<Layer> for ObservedSource {
+    fn is_fresh(&self, etag: SourceEtag) -> bool {
+        self.polls.send(Instant::now()).unwrap();
+        self.source.is_fresh(etag)
+    }
+
+    fn fetch(&self) -> FetcherResult<(SourceEtag, Layer)> {
+        self.source.fetch()
+    }
+}
+
+#[test]
+fn background_polling_waits_before_starting_and_retains_mutable_state() {
+    let interval = Duration::from_millis(100);
+    let source = TestSource::new(Layer(1));
+    let (polls_tx, polls_rx) = mpsc::channel();
+    let (updates_tx, updates_rx) = mpsc::channel::<(Arc<Settings>, Arc<Settings>)>();
+    let started = Instant::now();
+    let fetcher =
+        ConspiracyConfigFetcherBuilder::<_, (), TestEvaluator>::new(Box::new(ObservedSource {
+            source: source.clone(),
+            polls: polls_tx,
+        }))
+        .build_inner(
+            NonZeroDuration::new(interval).unwrap(),
+            move |before, after| {
+                updates_tx.send((before, after)).unwrap();
+            },
+        )
+        .unwrap();
+    let original = fetcher.latest_snapshot();
+    source.update(Layer(2));
+
+    let first_poll = polls_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(first_poll.duration_since(started) >= interval);
+    let (before, after) = updates_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(Arc::ptr_eq(&before, &original));
+    assert_eq!(*after, Settings(2));
+    assert!(Arc::ptr_eq(&after, &fetcher.latest_snapshot()));
+
+    source.update(Layer(3));
+    let (before, after) = updates_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(*before, Settings(2));
+    assert_eq!(*after, Settings(3));
+    assert!(Arc::ptr_eq(&after, &fetcher.latest_snapshot()));
+    assert_eq!(*original, Settings(1));
+
+    // Exercise the public shared-fetcher bound, not just the handle's Send bound.
+    let shared = crate::config::into_shared_fetcher(fetcher);
+    assert_eq!(*shared.latest_snapshot(), Settings(3));
+}
+
+#[test]
+fn dropping_the_fetcher_does_not_wait_for_an_in_progress_restart_handler() {
+    let source = TestSource::new(Layer(1));
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let fetcher =
+        ConspiracyConfigFetcherBuilder::<_, (), TestEvaluator>::new(Box::new(source.clone()))
+            .build_self_restarting::<Settings, _>(
+                NonZeroDuration::new(Duration::from_millis(10)).unwrap(),
+                move || {
+                    entered_tx.send(()).unwrap();
+                    release_rx.recv().unwrap();
+                },
+            )
+            .unwrap();
+    source.update(Layer(2));
+    entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let snapshot = fetcher.latest_snapshot();
+    let state = Arc::downgrade(&fetcher.current_config);
+    let (dropped_tx, dropped_rx) = mpsc::channel();
+    let dropper = std::thread::spawn(move || {
+        drop(fetcher);
+        dropped_tx.send(()).unwrap();
+    });
+
+    let dropped = dropped_rx.recv_timeout(Duration::from_secs(1));
+    release_tx.send(()).unwrap();
+    dropper.join().unwrap();
+    assert!(dropped.is_ok(), "drop waited for the restart handler");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while state.upgrade().is_some() {
+        assert!(Instant::now() < deadline, "polling worker did not stop");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(*snapshot, Settings(2));
+}
+
 #[test]
 fn all_layers_use_one_environment_snapshot_and_failed_fetches_remain_stale() {
     let sources = [TestSource::new(Layer(1)), TestSource::new(Layer(2))];
@@ -169,7 +275,7 @@ fn dropping_the_fetcher_releases_the_polling_worker() {
 fn fresh_sources_preserve_snapshot_without_refetching() {
     let source = TestSource::new(Layer(1));
     let mut state = state(std::slice::from_ref(&source));
-    let fetcher = ConspiracyConfigFetcher::new(state.current_config.clone(), mpsc::channel().0);
+    let fetcher = snapshot_fetcher(state.current_config.clone());
     let original = fetcher.latest_snapshot();
 
     assert!(state.poll().is_none());
@@ -181,7 +287,7 @@ fn fresh_sources_preserve_snapshot_without_refetching() {
 fn stale_source_publishes_new_snapshot_and_preserves_old_snapshot() {
     let source = TestSource::new(Layer(1));
     let mut state = state(std::slice::from_ref(&source));
-    let fetcher = ConspiracyConfigFetcher::new(state.current_config.clone(), mpsc::channel().0);
+    let fetcher = snapshot_fetcher(state.current_config.clone());
     let original = fetcher.latest_snapshot();
     source.update(Layer(2));
 

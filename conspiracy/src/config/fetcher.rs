@@ -12,11 +12,7 @@
 //! Dropping the fetcher wakes its polling worker to stop after any in-progress work;
 //! previously obtained configuration snapshots remain valid.
 
-use std::{
-    error::Error,
-    sync::{Arc, mpsc},
-    time::Duration,
-};
+use std::{error::Error, sync::Arc, time::Duration};
 
 #[cfg(test)]
 mod tests;
@@ -24,6 +20,7 @@ mod tests;
 use arc_swap::ArcSwap;
 pub use conspiracy_theories::config::source::{FetcherError, FetcherResult};
 use conspiracy_theories::config::{ConfigFetcher, RestartRequired};
+use interruptible_polling::sync::{PollingTaskBuilder, PollingTaskHandle};
 
 use crate::{
     config::source::{SourceEtag, TaggedSource, static_source::StaticCacheSource},
@@ -189,15 +186,14 @@ impl<I: Flattenable + Merge, E: Evaluator<Key = I::Key>> InnerSource<I, E> {
 
 pub struct ConspiracyConfigFetcher<T> {
     current_config: Arc<ArcSwap<T>>,
-    // Dropping the sender wakes the worker without blocking on in-progress work.
-    _shutdown_tx: mpsc::Sender<()>,
+    _polling_task: PollingTaskHandle,
 }
 
 impl<T> ConspiracyConfigFetcher<T> {
-    fn new(initial_config: Arc<ArcSwap<T>>, shutdown_tx: mpsc::Sender<()>) -> Self {
+    fn new(initial_config: Arc<ArcSwap<T>>, polling_task: PollingTaskHandle) -> Self {
         Self {
             current_config: initial_config,
-            _shutdown_tx: shutdown_tx,
+            _polling_task: polling_task,
         }
     }
 }
@@ -316,17 +312,14 @@ impl<
             sources,
         };
 
-        let (shutdown_tx, shutdown_rx) = mpsc::channel();
-        std::thread::Builder::new().spawn(move || {
-            while let Err(mpsc::RecvTimeoutError::Timeout) =
-                shutdown_rx.recv_timeout(polling_interval.get())
-            {
+        let polling_task = PollingTaskBuilder::new()
+            .initial_delay(polling_interval.get())
+            .try_task(polling_interval.get(), move || {
                 if let Some((before, after)) = inner.poll() {
                     handle_restart_requested(before, after);
                 }
-            }
-        })?;
+            })?;
 
-        Ok(ConspiracyConfigFetcher::new(current_config, shutdown_tx))
+        Ok(ConspiracyConfigFetcher::new(current_config, polling_task))
     }
 }

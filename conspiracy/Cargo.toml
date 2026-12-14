@@ -19,6 +19,7 @@ toml = ["dep:toml", "conspiracy_theories/toml"]
 arc-swap.workspace = true
 conspiracy_macros.workspace = true
 conspiracy_theories.workspace = true
+interruptible_polling.workspace = true
 pest = { workspace = true, optional = true }
 pest_derive = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
