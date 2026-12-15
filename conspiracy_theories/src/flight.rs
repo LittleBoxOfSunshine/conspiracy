@@ -19,7 +19,7 @@ pub enum Evaluation<Error> {
 /// Snapshot-consistent implementations must evaluate against the supplied environment without
 /// changing it or consulting a different mutable environment partway through a refresh.
 pub trait Evaluator {
-    type Key: Clone;
+    type Key: Clone + Eq;
     type Environment;
     type Error: Error + Send + Sync + 'static;
 
@@ -34,10 +34,14 @@ pub trait Evaluator {
 /// fetched or published snapshots through shared interior-mutable aliases. Traversal and
 /// promotion must make progress so flattening terminates.
 pub trait Flattenable {
-    type Key: Clone;
+    type Key: Clone + Eq;
 
     fn children_keys(&self) -> Option<impl Iterator<Item = &Self::Key>>;
     fn children_values_mut(&mut self) -> Option<impl Iterator<Item = &mut Self>>;
+
+    /// Looks up a section so its promoted keys can be checked for conflicts.
+    fn child(&self, key: &Self::Key) -> Option<&Self>;
+    fn child_mut(&mut self, key: &Self::Key) -> Option<&mut Self>;
 
     /// Removes a section and overlays its fields onto the parent.
     fn promote_child(&mut self, key: &Self::Key);

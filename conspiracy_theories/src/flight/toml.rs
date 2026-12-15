@@ -9,6 +9,14 @@ impl Flattenable for Value {
         self.as_table().map(|table| table.keys())
     }
 
+    fn child(&self, key: &Self::Key) -> Option<&Self> {
+        self.as_table()?.get(key)
+    }
+
+    fn child_mut(&mut self, key: &Self::Key) -> Option<&mut Self> {
+        self.as_table_mut()?.get_mut(key)
+    }
+
     fn children_values_mut(&mut self) -> Option<impl Iterator<Item = &mut Self>> {
         let (table, array) = match self {
             Value::Table(table) => (Some(table.iter_mut().map(|(_, value)| value)), None),
