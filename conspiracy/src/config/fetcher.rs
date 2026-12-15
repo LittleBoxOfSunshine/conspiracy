@@ -38,6 +38,13 @@ pub type BoxedTaggedSource<T> = Box<dyn TaggedSource<T> + Send>;
 /// let interval = NonZeroDuration::new(Duration::from_secs(30))
 ///     .expect("polling interval must be greater than zero");
 /// ```
+///
+/// With the `serde` feature (enabled by default), this type implements
+/// `serde::Serialize` and `serde::Deserialize` using the same representation as [`Duration`]:
+/// a `Duration` struct with `secs` (`u64`) and `nanos` (`u32`) fields. For example,
+/// JSON represents 1.5 seconds as `{"secs":1,"nanos":500000000}`. Deserialization
+/// rejects zero; positive fractional durations retain nanosecond precision.
+/// Whole-second requirements must be validated separately by consumers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NonZeroDuration(Duration);
 
@@ -53,6 +60,22 @@ impl NonZeroDuration {
 
     pub const fn get(self) -> Duration {
         self.0
+    }
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for NonZeroDuration {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serde::Serialize::serialize(&self.0, serializer)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> serde::Deserialize<'de> for NonZeroDuration {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let duration = <Duration as serde::Deserialize>::deserialize(deserializer)?;
+        Self::new(duration)
+            .ok_or_else(|| serde::de::Error::custom("duration must be greater than zero"))
     }
 }
 
