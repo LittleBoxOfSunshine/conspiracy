@@ -23,6 +23,14 @@ impl Flattenable for Layer {
         None::<std::iter::Empty<&mut Self>>
     }
 
+    fn child(&self, _: &String) -> Option<&Self> {
+        None
+    }
+
+    fn child_mut(&mut self, _: &String) -> Option<&mut Self> {
+        None
+    }
+
     fn promote_child(&mut self, _: &String) {
         unreachable!("test layers have no children")
     }

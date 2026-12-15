@@ -1,12 +1,12 @@
 //! Conditional configuration ("flights") evaluated before source layers are merged.
 //!
-//! Ordinary settings provide defaults. At each object or TOML table, **at most one
-//! conditional section may match in a single source layer**. Overlapping matches
-//! are an error, even if they set different fields: map iteration order must not
-//! decide configuration precedence. An initial error fails the fetcher build; an
-//! update error preserves the last valid snapshot.
+//! Ordinary settings provide defaults. Multiple conditional sections may match at
+//! the same object or TOML table in a single source layer, provided they set
+//! different keys. Matching sections that set the same key are an error: map
+//! iteration order must not decide configuration precedence. An initial error
+//! fails the fetcher build; an update error preserves the last valid snapshot.
 //!
-//! Good: the regional groups are disjoint, and ordinary fields supply defaults.
+//! Good: regional and canary overrides set independent keys; ordinary fields supply defaults.
 //!
 //! ```toml
 //! [database]
@@ -16,18 +16,18 @@
 //! [database.'cfg(any(region = "us-east", region = "us-west"))']
 //! endpoint = "https://db.us.example.com"
 //!
-//! [database.'cfg(any(region = "eu-west", region = "eu-central"))']
-//! endpoint = "https://db.eu.example.com"
+//! [database.'cfg(canary)']
+//! timeout_seconds = 10
 //! ```
 //!
-//! Bad: both flights match `region = "us-east"`, so this layer is rejected.
+//! Bad: both flights set `endpoint` when `region = "us-east"`, so this layer is rejected.
 //!
 //! ```toml
 //! [database.'cfg(region = "us-east")']
 //! endpoint = "https://db.us-east.example.com"
 //!
 //! [database.'cfg(any(region = "us-east", region = "us-west"))']
-//! timeout_seconds = 10
+//! endpoint = "https://db.us.example.com"
 //! ```
 //!
 //! Matching flights in separate tables are independent. Nested flights are also
@@ -56,7 +56,7 @@ pub mod toml;
 pub enum FlattenError<E> {
     #[error("failed to evaluate flight: {0}")]
     Evaluation(#[source] E),
-    #[error("multiple flights match at the same configuration table in one layer")]
+    #[error("multiple matching flights set the same configuration key in one layer")]
     OverlappingFlights,
 }
 
@@ -69,7 +69,8 @@ pub enum FlattenError<E> {
 /// # Errors
 ///
 /// Returns [`FlattenError::Evaluation`] if the evaluator rejects a condition, or
-/// [`FlattenError::OverlappingFlights`] if multiple sections match at one table.
+/// [`FlattenError::OverlappingFlights`] if matching sections set the same key
+/// at one table.
 ///
 /// ```
 /// # #[cfg(all(feature = "cfg_flights", feature = "serde_json"))]
@@ -105,6 +106,15 @@ pub(crate) struct Flattener<E> {
     evaluator: E,
 }
 
+enum SectionTask<K> {
+    Visit(Vec<K>),
+    Promote {
+        path: Vec<K>,
+        to_drop: Vec<K>,
+        to_promote: Vec<K>,
+    },
+}
+
 impl<E: Evaluator> Flattener<E> {
     pub fn new(evaluator: E) -> Self {
         Self { evaluator }
@@ -126,37 +136,73 @@ fn flatten_in_place<V: Flattenable<Key = E::Key>, E: Evaluator>(
 ) -> Result<(), FlattenError<E::Error>> {
     let mut pending = vec![node];
     while let Some(node) = pending.pop() {
-        loop {
-            let mut to_drop = Vec::new();
-            let mut to_promote = Vec::new();
-            if let Some(keys) = node.children_keys() {
-                for child in keys {
-                    match evaluator.evaluate(environment, child) {
-                        Evaluation::Unconditional => {}
-                        Evaluation::Conditional(result) => {
-                            if result.map_err(FlattenError::Evaluation)? {
-                                to_promote.push(child.clone());
-                            } else {
-                                to_drop.push(child.clone());
+        let mut sections = vec![SectionTask::Visit(Vec::new())];
+        while let Some(task) = sections.pop() {
+            let path = match &task {
+                SectionTask::Visit(path) | SectionTask::Promote { path, .. } => path,
+            };
+            let mut section = &mut *node;
+            for key in path {
+                section = section.child_mut(key).expect("pending section exists");
+            }
+            match task {
+                SectionTask::Visit(path) => {
+                    let mut to_drop = Vec::new();
+                    let mut to_promote = Vec::new();
+                    if let Some(keys) = section.children_keys() {
+                        for child in keys {
+                            match evaluator.evaluate(environment, child) {
+                                Evaluation::Unconditional => {}
+                                Evaluation::Conditional(result) => {
+                                    if result.map_err(FlattenError::Evaluation)? {
+                                        to_promote.push(child.clone());
+                                    } else {
+                                        to_drop.push(child.clone());
+                                    }
+                                }
                             }
                         }
                     }
+                    // Resolve selected sections before comparing their effective keys.
+                    let children: Vec<_> = to_promote
+                        .iter()
+                        .map(|key| {
+                            let mut child_path = path.clone();
+                            child_path.push(key.clone());
+                            SectionTask::Visit(child_path)
+                        })
+                        .collect();
+                    sections.push(SectionTask::Promote {
+                        path,
+                        to_drop,
+                        to_promote,
+                    });
+                    sections.extend(children);
+                }
+                SectionTask::Promote {
+                    to_drop,
+                    to_promote,
+                    ..
+                } => {
+                    let mut promoted_keys = Vec::new();
+                    for child in &to_promote {
+                        if let Some(keys) = section.child(child).and_then(V::children_keys) {
+                            for key in keys {
+                                if promoted_keys.contains(&key) {
+                                    return Err(FlattenError::OverlappingFlights);
+                                }
+                                promoted_keys.push(key);
+                            }
+                        }
+                    }
+                    for child in &to_drop {
+                        section.drop_child(child);
+                    }
+                    for child in &to_promote {
+                        section.promote_child(child);
+                    }
                 }
             }
-
-            if to_promote.len() > 1 {
-                return Err(FlattenError::OverlappingFlights);
-            }
-            if to_drop.is_empty() && to_promote.is_empty() {
-                break;
-            }
-            for child in &to_drop {
-                node.drop_child(child);
-            }
-            for child in &to_promote {
-                node.promote_child(child);
-            }
-            // Promotion can expose another conditional section at the same level.
         }
         if let Some(children) = node.children_values_mut() {
             pending.extend(children);

@@ -33,7 +33,8 @@ fn one_shot_matches_fetcher_values_and_errors() {
         ("region".into(), "west".into()),
     ]);
     let evaluator = CargoLikeEvaluator::default();
-    let config: Value = serde_json::from_str(BASE).unwrap();
+    let mut config: Value = serde_json::from_str(BASE).unwrap();
+    config["cfg(region = \"west\")"] = json!({"workers": [{"name": "one", "enabled": true}]});
     let resolved = flatten(config.clone(), &environment, &evaluator).unwrap();
     assert_eq!(
         resolved,
@@ -53,7 +54,10 @@ fn one_shot_matches_fetcher_values_and_errors() {
     );
 
     for (config, overlap) in [
-        (json!({"cfg(prod)": {}, "cfg(not(missing))": {}}), true),
+        (
+            json!({"cfg(prod)": {"port": 443}, "cfg(not(missing))": {"port": 8443}}),
+            true,
+        ),
         (json!({"nested": {"cfg(not())": {}}}), false),
     ] {
         let error = flatten(config.clone(), &environment, &evaluator).unwrap_err();
