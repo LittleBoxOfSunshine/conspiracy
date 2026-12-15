@@ -388,6 +388,69 @@ fn polling_interval_cannot_represent_zero() {
     assert!(NonZeroDuration::new(Duration::ZERO).is_none());
 }
 
+#[cfg(feature = "serde")]
+#[test]
+fn nonzero_duration_serde_matches_duration_and_preserves_precision() {
+    for duration in [
+        Duration::from_nanos(1),
+        Duration::from_secs(30),
+        Duration::new(1, 500_000_000),
+        Duration::MAX,
+    ] {
+        let interval = NonZeroDuration::new(duration).unwrap();
+        let json = serde_json::to_value(interval).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "secs": duration.as_secs(),
+                "nanos": duration.subsec_nanos(),
+            })
+        );
+        assert_eq!(json, serde_json::to_value(duration).unwrap());
+        assert_eq!(
+            serde_json::from_value::<NonZeroDuration>(json).unwrap(),
+            interval
+        );
+    }
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn nonzero_duration_serde_rejects_zero_and_invalid_durations() {
+    let error = serde_json::from_str::<NonZeroDuration>(r#"{"secs":0,"nanos":0}"#).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("duration must be greater than zero")
+    );
+
+    for json in [
+        r#"{"secs":-1,"nanos":0}"#,
+        r#"{"secs":1.5,"nanos":0}"#,
+        r#"{"secs":1}"#,
+        r#"{"secs":18446744073709551615,"nanos":1000000000}"#,
+        r#""30s""#,
+    ] {
+        assert!(serde_json::from_str::<NonZeroDuration>(json).is_err());
+    }
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn duration_config_serde_keeps_ordinary_zero_disable_behavior() {
+    #[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+    struct Config {
+        interval: NonZeroDuration,
+        optional_interval: Duration,
+    }
+
+    let json = r#"{"interval":{"secs":0,"nanos":1},"optional_interval":{"secs":0,"nanos":0}}"#;
+    let config: Config = serde_json::from_str(json).unwrap();
+    assert_eq!(config.interval.get(), Duration::from_nanos(1));
+    assert_eq!(config.optional_interval, Duration::ZERO);
+    assert_eq!(serde_json::to_string(&config).unwrap(), json);
+}
+
 #[test]
 fn conversion_failure_preserves_snapshot_and_later_update_recovers() {
     let source = TestSource::new(Layer(1));
