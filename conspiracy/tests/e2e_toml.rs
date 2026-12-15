@@ -11,7 +11,7 @@ use conspiracy::{
         fetcher::ConspiracyConfigFetcherBuilder,
         source::{disk_source::DiskSource, static_source::StaticCacheSource},
     },
-    flight::cargo_like::CargoLikeEvaluator,
+    flight::{cargo_like::CargoLikeEvaluator, flatten},
 };
 use toml::Value;
 
@@ -30,6 +30,38 @@ const BASE: &str = r#"
     [workers."cfg(prod)"]
     enabled = true
 "#;
+
+#[test]
+fn one_shot_matches_fetcher_without_deserializing() {
+    let environment = HashMap::from([
+        ("prod".into(), String::new()),
+        ("region".into(), "west".into()),
+    ]);
+    let config: Value = toml::from_str(BASE).unwrap();
+    let resolved = flatten(config.clone(), &environment, &CargoLikeEvaluator::default()).unwrap();
+    let expected: Value = toml::from_str(
+        r#"
+            port = 443
+            [server]
+            host = "base"
+            timeout = 20
+            [[workers]]
+            name = "one"
+            enabled = true
+        "#,
+    )
+    .unwrap();
+    assert_eq!(resolved, expected);
+
+    let fetcher = ConspiracyConfigFetcherBuilder::new(Box::new(StaticCacheSource::new(config)))
+        .static_environment(environment, CargoLikeEvaluator::default())
+        .build::<Settings>(POLL_INTERVAL)
+        .unwrap();
+    assert_eq!(
+        resolved,
+        Value::try_from(&*fetcher.latest_snapshot()).unwrap()
+    );
+}
 
 #[test]
 fn disk_layers_flights_snapshots_and_restart_work_together() {

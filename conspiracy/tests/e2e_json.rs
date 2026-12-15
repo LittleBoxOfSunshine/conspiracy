@@ -11,7 +11,7 @@ use conspiracy::{
         fetcher::ConspiracyConfigFetcherBuilder,
         source::{disk_source::DiskSource, static_source::StaticCacheSource},
     },
-    flight::cargo_like::CargoLikeEvaluator,
+    flight::{FlattenError, cargo_like::CargoLikeEvaluator, flatten},
 };
 use serde_json::{Value, json};
 
@@ -25,6 +25,57 @@ const BASE: &str = r#"{
     "workers": [{"name": "one", "enabled": false, "cfg(prod)": {"enabled": true}}],
     "cfg(prod)": {"cfg(region = \"west\")": {"port": 443}}
 }"#;
+
+#[test]
+fn one_shot_matches_fetcher_values_and_errors() {
+    let environment = HashMap::from([
+        ("prod".into(), String::new()),
+        ("region".into(), "west".into()),
+    ]);
+    let evaluator = CargoLikeEvaluator::default();
+    let mut config: Value = serde_json::from_str(BASE).unwrap();
+    config["cfg(region = \"west\")"] = json!({"workers": [{"name": "one", "enabled": true}]});
+    let resolved = flatten(config.clone(), &environment, &evaluator).unwrap();
+    assert_eq!(
+        resolved,
+        json!({
+            "port": 443,
+            "server": {"host": "base", "timeout": 20},
+            "workers": [{"name": "one", "enabled": true}]
+        })
+    );
+    let fetcher = ConspiracyConfigFetcherBuilder::new(Box::new(StaticCacheSource::new(config)))
+        .static_environment(environment.clone(), CargoLikeEvaluator::default())
+        .build::<Settings>(POLL_INTERVAL)
+        .unwrap();
+    assert_eq!(
+        resolved,
+        serde_json::to_value(&*fetcher.latest_snapshot()).unwrap()
+    );
+
+    for (config, overlap) in [
+        (
+            json!({"cfg(prod)": {"port": 443}, "cfg(not(missing))": {"port": 8443}}),
+            true,
+        ),
+        (json!({"nested": {"cfg(not())": {}}}), false),
+    ] {
+        let error = flatten(config.clone(), &environment, &evaluator).unwrap_err();
+        let result = ConspiracyConfigFetcherBuilder::new(Box::new(StaticCacheSource::new(config)))
+            .static_environment(environment.clone(), CargoLikeEvaluator::default())
+            .build::<Settings>(POLL_INTERVAL);
+        let fetcher_error = result.err().expect("invalid flights must fail the build");
+        let fetcher_error = fetcher_error
+            .downcast_ref::<FlattenError<<CargoLikeEvaluator as conspiracy::flight::Evaluator>::Error>>()
+            .expect("fetcher must preserve the flattening error");
+        assert_eq!(error.to_string(), fetcher_error.to_string());
+        assert_eq!(matches!(error, FlattenError::OverlappingFlights), overlap);
+        assert_eq!(
+            matches!(fetcher_error, FlattenError::OverlappingFlights),
+            overlap
+        );
+    }
+}
 
 #[test]
 fn disk_layers_flights_snapshots_and_restart_work_together() {
