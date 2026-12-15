@@ -10,7 +10,7 @@ readme = "README.md"
 keywords = ["config", "configuration"]
 
 [features]
-default = ["cfg_flights", "serde_json", "toml"]
+default = ["cfg_flights", "serde", "serde_json", "toml"]
 cfg_flights = ["dep:pest", "dep:pest_derive"]
 serde = ["dep:serde"]
 serde_json = ["dep:serde_json", "conspiracy_theories/serde_json"]

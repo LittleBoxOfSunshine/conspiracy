@@ -39,8 +39,8 @@ pub type BoxedTaggedSource<T> = Box<dyn TaggedSource<T> + Send>;
 ///     .expect("polling interval must be greater than zero");
 /// ```
 ///
-/// With the optional `serde` feature, this type implements `serde::Serialize`
-/// and `serde::Deserialize` using the same representation as [`Duration`]:
+/// With the `serde` feature (enabled by default), this type implements
+/// `serde::Serialize` and `serde::Deserialize` using the same representation as [`Duration`]:
 /// a `Duration` struct with `secs` (`u64`) and `nanos` (`u32`) fields. For example,
 /// JSON represents 1.5 seconds as `{"secs":1,"nanos":500000000}`. Deserialization
 /// rejects zero; positive fractional durations retain nanosecond precision.
