@@ -40,6 +40,40 @@ mod tests {
     }
 
     #[test]
+    fn conditional_override_replaces_a_table_default_and_preserves_siblings() {
+        let source = r#"
+            [gateway]
+            health_checks_enabled = true
+            audit_logging_enabled = true
+            policy = "Observe"
+            request_validation_enabled = true
+
+            [gateway.'cfg(deployment = "edge")']
+            policy = "Enforce"
+        "#;
+        for (deployment, expected_policy) in [("edge", "Enforce"), ("central", "Observe")] {
+            let mut config: Value = toml::from_str(source).unwrap();
+            Flattener::new(CargoLikeEvaluator::default())
+                .flatten(
+                    &HashMap::from([("deployment".into(), deployment.into())]),
+                    &mut config,
+                )
+                .unwrap();
+            let expected: Value = toml::from_str(&format!(
+                r#"
+                    [gateway]
+                    health_checks_enabled = true
+                    audit_logging_enabled = true
+                    policy = "{expected_policy}"
+                    request_validation_enabled = true
+                "#
+            ))
+            .unwrap();
+            assert_eq!(config, expected, "deployment = {deployment}");
+        }
+    }
+
+    #[test]
     fn matching_flights_can_override_independent_keys() {
         let mut config: Value = toml::from_str(
             r#"
