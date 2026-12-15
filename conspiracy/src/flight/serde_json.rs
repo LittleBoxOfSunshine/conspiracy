@@ -28,7 +28,7 @@ mod tests {
     fn overlapping_flights_are_rejected_before_changing_the_table() {
         let mut config = json!({
             "cfg(not(a))": {"first": true},
-            "cfg(not(b))": {"second": true}
+            "cfg(not(b))": {"first": false}
         });
         let original = config.clone();
         let result =
@@ -38,6 +38,78 @@ mod tests {
             Err(crate::flight::FlattenError::OverlappingFlights)
         ));
         assert_eq!(config, original);
+    }
+
+    #[test]
+    fn matching_flights_can_override_independent_keys() {
+        let mut config = json!({
+            "endpoint": "global",
+            "timeout": 5,
+            "cfg(region = \"westus\")": {"endpoint": "westus"},
+            "cfg(canary)": {"timeout": 10},
+            "key": {"cfg(region = \"westus\")": {"value": 1}},
+            "key2": {"cfg(region = \"westus\")": {"value": 2}}
+        });
+        Flattener::new(CargoLikeEvaluator::default())
+            .flatten(
+                &HashMap::from([
+                    ("region".into(), "westus".into()),
+                    ("canary".into(), String::new()),
+                ]),
+                &mut config,
+            )
+            .unwrap();
+        assert_eq!(
+            config,
+            json!({
+                "endpoint": "westus",
+                "timeout": 10,
+                "key": {"value": 1},
+                "key2": {"value": 2}
+            })
+        );
+    }
+
+    #[test]
+    fn overlap_checks_use_resolved_nested_keys() {
+        let flattener = Flattener::new(CargoLikeEvaluator::default());
+        for (second_key, overlaps) in [("first", true), ("second", false)] {
+            let mut config = json!({
+                "cfg(not(a))": {
+                    "cfg(not(missing))": {"first": 1}
+                },
+                "cfg(not(b))": {
+                    "cfg(not(missing))": {second_key: 2}
+                }
+            });
+            let result = flattener.flatten(&HashMap::new(), &mut config);
+            if overlaps {
+                assert!(matches!(
+                    result,
+                    Err(crate::flight::FlattenError::OverlappingFlights)
+                ));
+            } else {
+                result.unwrap();
+                assert_eq!(config, json!({"first": 1, "second": 2}));
+            }
+        }
+    }
+
+    #[test]
+    fn equivalent_matching_predicates_cannot_set_the_same_key() {
+        for value in [json!("westus"), json!("other")] {
+            let mut config = json!({
+                "cfg(region = \"westus\")": {"endpoint": "westus"},
+                "cfg(any(region = \"westus\"))": {"endpoint": value}
+            });
+            assert!(matches!(
+                Flattener::new(CargoLikeEvaluator::default()).flatten(
+                    &HashMap::from([("region".into(), "westus".into())]),
+                    &mut config
+                ),
+                Err(crate::flight::FlattenError::OverlappingFlights)
+            ));
+        }
     }
 
     #[test]

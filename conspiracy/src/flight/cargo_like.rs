@@ -63,7 +63,7 @@
 //! sample_rate = 1.0
 //! ```
 //!
-//! Flights at the same table must be mutually exclusive; see the
+//! Flights setting the same key at the same table must be mutually exclusive; see the
 //! [good and bad overlap examples](super) before adding another regional override.
 
 use std::{collections::HashMap, hash::Hash};
