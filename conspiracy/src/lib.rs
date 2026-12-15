@@ -21,7 +21,6 @@
 //!
 //! - Configuration: [`config`]
 //! - Feature Control: [`feature_control`]
-//! - One-shot conditional evaluation: [`flight::flatten`]
 //!
 //! # Future Work
 //!
