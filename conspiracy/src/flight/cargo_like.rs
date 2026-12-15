@@ -3,7 +3,25 @@
 //! A bare name such as `cfg(canary)` checks whether the environment contains that
 //! key, even if its value is empty. `cfg(region = "us-east")` compares string values.
 //! Combine predicates with `all(...)`, `any(...)`, and `not(...)`; `any` expresses
-//! membership in a set of names. Missing keys never match a presence or value test.
+//! membership in a set of names.
+//!
+//! Additional predicates extend Rust's `cfg` syntax:
+//! - `cfg(region != "local")` is equivalent to `cfg(not(region = "local"))`,
+//!   including matching when the key is missing.
+//! - `cfg(region in ["us-east", "us-west"])` tests exact, case-sensitive membership.
+//!   Empty lists are allowed and never match; lists may have a trailing comma.
+//! - `cfg(eq_ignore_ascii_case(environment, "production"))` ignores ASCII case
+//!   only; non-ASCII characters must still match exactly. The infix form
+//!   `cfg(environment =~ "production")` is an alias, not a regex comparison.
+//! - `cfg(matches(region, r"^us-"))` searches for a regex match. Use `^` and `$`
+//!   for a whole-value match, or `(?i)` for case-insensitive regex matching.
+//! - `cfg(imatches(region, r"^US-"))` enables Unicode-aware case-insensitive
+//!   regex matching by default. Inline flags such as `(?-i)` can override it.
+//!
+//! Missing keys fail all positive tests. Strings accept `"..."` and `r"..."`;
+//! backslashes are literal in both forms (Rust escape decoding is not supported).
+//! Regexes use the `regex` crate's syntax and are compiled when parsing, before
+//! evaluating predicates. Invalid patterns return an error even in unused branches.
 //! Keys that do not start with `cfg(` are ordinary, unconditional settings.
 //!
 //! # Example: a regional orders service
@@ -51,6 +69,7 @@
 use std::{collections::HashMap, hash::Hash};
 
 use pest::{Parser, iterators::Pair};
+use regex::{Regex, RegexBuilder};
 
 use crate::flight::{Evaluation, Evaluator};
 
@@ -70,6 +89,18 @@ enum Predicate {
         ident: String,
         value: Option<String>,
     },
+    In {
+        ident: String,
+        values: Vec<String>,
+    },
+    EqIgnoreAsciiCase {
+        ident: String,
+        value: String,
+    },
+    Matches {
+        ident: String,
+        regex: Regex,
+    },
 }
 
 impl Predicate {
@@ -84,26 +115,41 @@ impl Predicate {
                 (Some(_env_val), None) => true,
                 (Some(env_val), Some(expected_val)) => env_val == expected_val,
             },
+            Predicate::In { ident, values } => {
+                env.get(ident).is_some_and(|value| values.contains(value))
+            }
+            Predicate::EqIgnoreAsciiCase { ident, value } => env
+                .get(ident)
+                .is_some_and(|actual| actual.eq_ignore_ascii_case(value)),
+            Predicate::Matches { ident, regex } => {
+                env.get(ident).is_some_and(|value| regex.is_match(value))
+            }
         }
     }
 }
 
 impl CargoLikeEvaluator {
-    fn parse_cfg_expr(pair: Pair<Rule>) -> Predicate {
-        match pair.as_rule() {
+    fn parse_cfg_expr(pair: Pair<Rule>) -> Result<Predicate, Box<pest::error::Error<Rule>>> {
+        Ok(match pair.as_rule() {
             Rule::all => {
-                let children = pair.into_inner().map(Self::parse_cfg_expr).collect();
+                let children = pair
+                    .into_inner()
+                    .map(Self::parse_cfg_expr)
+                    .collect::<Result<_, _>>()?;
                 Predicate::All(children)
             }
             Rule::any => {
-                let children = pair.into_inner().map(Self::parse_cfg_expr).collect();
+                let children = pair
+                    .into_inner()
+                    .map(Self::parse_cfg_expr)
+                    .collect::<Result<_, _>>()?;
                 Predicate::Any(children)
             }
             Rule::not => {
                 let child = pair.into_inner().next();
                 let child = child.expect("not always has 1 child predicate");
 
-                Predicate::Not(Box::new(Self::parse_cfg_expr(child)))
+                Predicate::Not(Box::new(Self::parse_cfg_expr(child)?))
             }
             Rule::match_value => {
                 let mut inner = pair.into_inner();
@@ -118,14 +164,52 @@ impl CargoLikeEvaluator {
                             }
                         }
                     },
-                    value: {
-                        inner.next().map(|pair| match pair.as_rule() {
-                            Rule::value_string => pair.as_str().trim_matches('"').to_string(),
-                            _ => {
-                                panic!("Unexpected rule: {:?}", pair.as_rule());
-                            }
-                        })
+                    value: inner.next().map(Self::string_value),
+                }
+            }
+            Rule::not_equal
+            | Rule::membership
+            | Rule::eq_ignore_ascii_case
+            | Rule::matches
+            | Rule::imatches => {
+                let rule = pair.as_rule();
+                let mut inner = pair.into_inner();
+                let ident = inner
+                    .next()
+                    .expect("predicate has an identifier")
+                    .as_str()
+                    .to_string();
+                match rule {
+                    Rule::membership => Predicate::In {
+                        ident,
+                        values: inner.map(Self::string_value).collect(),
                     },
+                    Rule::not_equal => Predicate::Not(Box::new(Predicate::MatchValue {
+                        ident,
+                        value: Some(Self::string_value(
+                            inner.next().expect("inequality has a value"),
+                        )),
+                    })),
+                    Rule::eq_ignore_ascii_case => Predicate::EqIgnoreAsciiCase {
+                        ident,
+                        value: Self::string_value(inner.next().expect("comparison has a value")),
+                    },
+                    Rule::matches | Rule::imatches => {
+                        let pattern = inner.next().expect("matches has a pattern");
+                        let regex = RegexBuilder::new(&Self::string_value(pattern.clone()))
+                            .case_insensitive(rule == Rule::imatches)
+                            .build()
+                            .map_err(|error| {
+                                Box::new(pest::error::Error::new_from_span(
+                                    pest::error::ErrorVariant::CustomError {
+                                        message: format!("invalid regex: {error}"),
+                                    },
+                                    pattern.as_span(),
+                                ))
+                            })?;
+                        Predicate::Matches { ident, regex }
+                    }
+                    _ => unreachable!(),
                 }
             }
             Rule::ident => Predicate::MatchValue {
@@ -137,7 +221,13 @@ impl CargoLikeEvaluator {
             _ => {
                 panic!("Unexpected rule: {:?}", pair.as_rule());
             }
-        }
+        })
+    }
+
+    fn string_value(pair: Pair<Rule>) -> String {
+        let literal = pair.as_str();
+        let quoted = literal.strip_prefix('r').unwrap_or(literal);
+        quoted[1..quoted.len() - 1].to_string()
     }
 }
 
@@ -164,7 +254,11 @@ impl Evaluator for CargoLikeEvaluator {
                         .into_inner()
                         .next()
                         .expect("cfg_expr always has 1 child predicate");
-                    Evaluation::Conditional(Ok(Self::parse_cfg_expr(pair).evaluate(environment)))
+                    Evaluation::Conditional(
+                        Self::parse_cfg_expr(pair)
+                            .map(|predicate| predicate.evaluate(environment))
+                            .map_err(|error| *error),
+                    )
                 }
                 Err(e) => Evaluation::Conditional(Err(e)),
             }
@@ -281,6 +375,140 @@ mod tests {
     }
 
     #[test]
+    fn evaluates_extended_predicates() {
+        let environment = HashMap::from([
+            ("region".into(), "us-west".into()),
+            ("environment".into(), "PRODUCTION".into()),
+            ("empty".into(), String::new()),
+            ("unicode".into(), "ÉTÉ".into()),
+            ("digits".into(), "123".into()),
+        ]);
+        for (key, expected) in [
+            (r#"cfg(region != "local")"#, true),
+            (r#"cfg(region != "us-west")"#, false),
+            (r#"cfg(missing != "local")"#, true),
+            (r#"cfg(empty != "")"#, false),
+            (r#"cfg(region in ["us-east", "us-west"])"#, true),
+            (r#"cfg(region in ["us-east", "us-west",])"#, true),
+            (r#"cfg(region in ["US-WEST"])"#, false),
+            (r#"cfg(region in [])"#, false),
+            (r#"cfg(missing in [""])"#, false),
+            (r#"cfg(empty in [""])"#, true),
+            (
+                r#"cfg(eq_ignore_ascii_case(environment, "production"))"#,
+                true,
+            ),
+            (
+                r#"cfg(eq_ignore_ascii_case(environment, "staging"))"#,
+                false,
+            ),
+            (r#"cfg(eq_ignore_ascii_case(missing, ""))"#, false),
+            (r#"cfg(eq_ignore_ascii_case(empty, ""))"#, true),
+            (r#"cfg(eq_ignore_ascii_case(unicode, "été"))"#, false),
+            (r#"cfg(eq_ignore_ascii_case(unicode, "ÉtÉ"))"#, true),
+            (r#"cfg(environment =~ "production")"#, true),
+            (r#"cfg(environment=~r"production")"#, true),
+            (r#"cfg(environment =~ "staging")"#, false),
+            (r#"cfg(missing =~ "")"#, false),
+            (r#"cfg(empty =~ "")"#, true),
+            (r#"cfg(unicode =~ "été")"#, false),
+            (r#"cfg(unicode =~ "ÉtÉ")"#, true),
+            (r#"cfg(region =~ "^us-")"#, false),
+            (
+                r#"cfg(all(environment =~ "production", not(region =~ "local")))"#,
+                true,
+            ),
+            (r#"cfg(environment = "production")"#, false),
+            (r#"cfg(matches(region, r"^us-"))"#, true),
+            (r#"cfg(matches(region, "west"))"#, true),
+            (r#"cfg(matches(region, r"^west$"))"#, false),
+            (r#"cfg(matches(region, r"^US-"))"#, false),
+            (r#"cfg(matches(region, r"(?i)^US-"))"#, true),
+            (r#"cfg(matches(missing, r".*"))"#, false),
+            (r#"cfg(matches(empty, r"^$"))"#, true),
+            (r#"cfg(matches(digits, r"^\d+$"))"#, true),
+            (r#"cfg(imatches(region, r"^US-"))"#, true),
+            (r#"cfg(imatches(region, "WEST"))"#, true),
+            (r#"cfg(imatches(region, r"^EU-"))"#, false),
+            (r#"cfg(imatches(missing, r".*"))"#, false),
+            (r#"cfg(imatches(empty, r"^$"))"#, true),
+            (r#"cfg(imatches(unicode, r"^été$"))"#, true),
+            (r#"cfg(imatches(region, r"(?-i)^US-"))"#, false),
+            (
+                r#"cfg(all(imatches(region, "^US-"), not(imatches(region, "^EU-"))))"#,
+                true,
+            ),
+            (r#"cfg(region = r"us-west")"#, true),
+            (
+                r#"cfg(all(region != "local", region in ["us-east", "us-west"], eq_ignore_ascii_case(environment, "production"), matches(region, r"^us-")))"#,
+                true,
+            ),
+            (
+                r#"cfg(not(any(region in ["us-west"], matches(region, "^eu-"))))"#,
+                false,
+            ),
+        ] {
+            match CargoLikeEvaluator::default().evaluate(&environment, &key.into()) {
+                Evaluation::Conditional(Ok(actual)) => assert_eq!(actual, expected, "{key}"),
+                Evaluation::Conditional(Err(error)) => panic!("{key}: {error}"),
+                _ => panic!("expected a valid conditional: {key}"),
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_regexes_return_errors_even_in_short_circuited_branches() {
+        for key in [
+            r#"cfg(matches(region, r"["))"#,
+            r#"cfg(matches(missing, r"["))"#,
+            r#"cfg(any(enabled, matches(region, r"[")))"#,
+            r#"cfg(all(missing, matches(region, r"[")))"#,
+            r#"cfg(imatches(region, r"["))"#,
+            r#"cfg(imatches(missing, r"["))"#,
+            r#"cfg(any(enabled, imatches(region, r"[")))"#,
+        ] {
+            match CargoLikeEvaluator::default().evaluate(&environment(), &key.into()) {
+                Evaluation::Conditional(Err(error)) => {
+                    assert!(error.to_string().contains("invalid regex:"), "{error}");
+                    assert!(matches!(
+                        error.location,
+                        pest::error::InputLocation::Span(_)
+                    ));
+                }
+                _ => panic!("expected an invalid regex error: {key}"),
+            }
+        }
+    }
+
+    #[cfg(feature = "toml")]
+    #[test]
+    fn extended_predicates_promote_and_drop_config_sections() {
+        let mut config: toml::Value = toml::from_str(
+            r#"
+            [service]
+            endpoint = "default"
+            [service.'cfg(all(region != "local", region in ["us-east", "us-west"], eq_ignore_ascii_case(environment, "production"), matches(region, r"^us-")))']
+            endpoint = "regional"
+            "#,
+        )
+        .unwrap();
+        let original = config.clone();
+        let flattener = crate::flight::Flattener::new(CargoLikeEvaluator::default());
+        let environment = HashMap::from([
+            ("region".into(), "us-west".into()),
+            ("environment".into(), "PRODUCTION".into()),
+        ]);
+        flattener.flatten(&environment, &mut config).unwrap();
+        assert_eq!(config["service"]["endpoint"].as_str(), Some("regional"));
+        assert_eq!(config["service"].as_table().unwrap().len(), 1);
+
+        config = original;
+        flattener.flatten(&HashMap::new(), &mut config).unwrap();
+        assert_eq!(config["service"]["endpoint"].as_str(), Some("default"));
+        assert_eq!(config["service"].as_table().unwrap().len(), 1);
+    }
+
+    #[test]
     fn rejects_malformed_and_partially_parsed_conditions() {
         for key in [
             "cfg()",
@@ -290,6 +518,21 @@ mod tests {
             "cfg(unknown(enabled))",
             "cfg(enabled)trailing",
             "cfg(enabled))",
+            r#"cfg(region != west)"#,
+            r#"cfg(environment =~ production)"#,
+            r#"cfg(environment =~)"#,
+            r#"cfg(region in "west")"#,
+            r#"cfg(region in [,])"#,
+            r#"cfg(region in ["west",,])"#,
+            r#"cfg(region in ["west", missing])"#,
+            r#"cfg(eq_ignore_ascii_case(region))"#,
+            r#"cfg(eq_ignore_ascii_case(region, "west", "east"))"#,
+            r#"cfg(matches(region))"#,
+            r#"cfg(imatches(region))"#,
+            r#"cfg(imatches(region, "^US-", "extra"))"#,
+            r#"cfg(imatches(region, "^US-"))trailing"#,
+            r#"cfg(matches(region, r"^us-"))trailing"#,
+            r#"cfg(matches(region, r"unterminated))"#,
         ] {
             assert!(
                 matches!(
