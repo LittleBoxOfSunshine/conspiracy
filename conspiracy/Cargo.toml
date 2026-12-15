@@ -11,7 +11,7 @@ keywords = ["config", "configuration"]
 
 [features]
 default = ["cfg_flights", "serde", "serde_json", "toml"]
-cfg_flights = ["dep:pest", "dep:pest_derive"]
+cfg_flights = ["dep:pest", "dep:pest_derive", "dep:regex"]
 serde = ["dep:serde"]
 serde_json = ["dep:serde_json", "conspiracy_theories/serde_json"]
 toml = ["dep:toml", "conspiracy_theories/toml"]
@@ -23,6 +23,7 @@ conspiracy_theories.workspace = true
 interruptible_polling.workspace = true
 pest = { workspace = true, optional = true }
 pest_derive = { workspace = true, optional = true }
+regex = { workspace = true, optional = true }
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
